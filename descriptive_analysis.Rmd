@@ -1,0 +1,534 @@
+---
+title: "descriptive_analysis"
+output: html_document
+---
+
+## 1. Import Analysis-Ready Dataset
+
+```{r setup, message=FALSE}
+# Install packages if needed
+# install.packages(c("dplyr", "tidyr", "ggplot2", "patchwork", "flextable", "officer"))
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(flextable)
+
+analysis_data <- readRDS("analysis_data.rds")
+
+# Define primary analytical samples
+data_rq1 <- analysis_data %>%
+  filter(rq1_h2)
+
+data_rq2 <- analysis_data %>%
+  filter(rq2_h2)
+
+# Verify sample sizes
+stopifnot(
+  nrow(analysis_data) == 456,
+  nrow(data_rq1) == 326,
+  nrow(data_rq2) == 308,
+  sum(data_rq1$contraction_onset == 1) == 48,
+  sum(data_rq2$contraction_onset == 1) == 42
+)
+```
+
+## 2. Exploratory Data Analysis
+
+### 2.1 Distribution of Key Variables
+
+```{r variable_distribution}
+analysis_data %>%
+  select(
+    GDP.PC.G,
+    ghe_real,
+    oop_real,
+    hex_real,
+    GHE.CHE.P,
+    POPAG.P,
+    UEM.P,
+    URB.P
+  ) %>%
+  summary()
+```
+
+### 2.2 Economic Contractions by Year
+
+```{r contractions_by_year}
+contractions_by_year <- analysis_data %>%
+  group_by(year) %>%
+  summarise(
+    Eligible_economies = sum(at_risk),
+    Contraction_events = sum(
+      contraction_onset == 1, na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+print(contractions_by_year, n = Inf)
+```
+
+### 2.3 Economic Contractions by Economy
+
+```{r contractions_by_economy}
+contractions_by_economy <- analysis_data %>%
+  group_by(country) %>%
+  summarise(
+    Eligible_years = sum(at_risk),
+    Contraction_events = sum(
+      contraction_onset == 1, na.rm = TRUE
+    ),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Contraction_events))
+
+print(contractions_by_economy, n = Inf)
+```
+
+### 2.4 Distribution of Pre-Contraction Public Financing
+
+```{r public_financing_distribution}
+public_financing_distribution <- data_rq2 %>%
+  group_by(contraction_onset) %>%
+  summarise(
+    N = n(),
+    Minimum = min(public_share_l2),
+    Q1 = quantile(public_share_l2, 0.25),
+    Median = median(public_share_l2),
+    Q3 = quantile(public_share_l2, 0.75),
+    Maximum = max(public_share_l2),
+    .groups = "drop"
+  )
+
+public_financing_distribution
+```
+
+## 3. Table 1. Descriptive Statistics
+
+### 3.1 Define Summary Statistics Functions
+
+```{r summary_functions}
+# Format mean and standard deviation
+# Format median and interquartile range
+format_stat <- function(x, statistic = "mean_sd", digits = 1) {
+
+  valid_x <- x[is.finite(x)]
+  valid_n <- length(valid_x)
+
+  if (valid_n == 0) return("NA")
+
+  fmt <- function(z) {
+    formatC(
+      z,
+      format = "f",
+      digits = digits,
+      big.mark = ","
+    )
+  }
+
+  if (statistic == "mean_sd") {
+
+    result <- paste0(
+      fmt(mean(valid_x)), " (",
+      fmt(sd(valid_x)), ")"
+    )
+
+  } else {
+
+    q <- quantile(
+      valid_x,
+      probs = c(0.25, 0.50, 0.75),
+      names = FALSE
+    )
+
+    result <- paste0(
+      fmt(q[2]), " [",
+      fmt(q[1]), ", ",
+      fmt(q[3]), "]"
+    )
+  }
+
+  # Report available observations when boundary values are missing
+  if (valid_n < length(x)) {
+    result <- paste0(result, "\n(n = ", valid_n, ")")
+  }
+
+  result
+}
+```
+
+### 3.2 Define Descriptive Statistics for Each Sample
+
+```{r descriptive_statistics}
+describe_group <- function(d) {
+  c(
+    nrow(d),
+    n_distinct(d$id),
+    sum(d$at_risk),
+    sum(d$contraction_onset == 1, na.rm = TRUE),
+
+    format_stat(d$GDP.PC.G),
+
+    format_stat(d$ghe_real, "median_iqr", digits = 0),
+    format_stat(d$oop_real, "median_iqr", digits = 0),
+    format_stat(d$hex_real, "median_iqr", digits = 0),
+
+    format_stat(d$GHE.CHE.P),
+    format_stat(d$public_share_l2),
+
+    format_stat(d$gdp_growth_l1),
+    format_stat(d$aging_l1),
+    format_stat(d$unemployment_l1),
+    format_stat(d$urbanization_l1)
+  )
+}
+
+table1 <- tibble(
+  Characteristic = c(
+    "Economy-year observations, n",
+    "Economies, n",
+    "At-risk economy-years, n",
+    "Contraction onsets, n",
+    "Real GDP per capita growth at t (%)",
+    "Government health expenditure per capita at t",
+    "Out-of-pocket health expenditure per capita at t",
+    "Current health expenditure per capita at t",
+    "Public financing share at t (%)",
+    "Public financing share at t-2 (%)",
+    "Real GDP per capita growth at t-1 (%)",
+    "Population aged 65 and older at t-1 (%)",
+    "Unemployment rate at t-1 (%)",
+    "Urban population at t-1 (%)"
+  ),
+
+  Overall = describe_group(analysis_data),
+
+  RQ1_control = describe_group(
+    data_rq1 %>% filter(contraction_onset == 0)
+  ),
+
+  RQ1_onset = describe_group(
+    data_rq1 %>% filter(contraction_onset == 1)
+  ),
+
+  RQ2_control = describe_group(
+    data_rq2 %>% filter(contraction_onset == 0)
+  ),
+
+  RQ2_onset = describe_group(
+    data_rq2 %>% filter(contraction_onset == 1)
+  )
+)
+```
+
+### 3.3 Format Table 1
+
+```{r format_table1}
+table1_title <- paste(
+  "Table 1. Descriptive characteristics of the APEC panel",
+  "and analytical samples"
+)
+
+table1_ft <- flextable(table1) %>%
+  set_header_labels(
+    Characteristic = "Characteristic",
+    Overall = "Overall",
+    RQ1_control = "Non-contraction",
+    RQ1_onset = "Contraction onset",
+    RQ2_control = "Non-contraction",
+    RQ2_onset = "Contraction onset"
+  ) %>%
+  add_header_row(
+    values = c("", "Full panel", "RQ1", "RQ2"),
+    colwidths = c(1, 1, 2, 2),
+    top = TRUE
+  ) %>%
+  add_footer_lines(
+    values = c(
+      "Health expenditure is measured in constant 2015 US dollars per capita.",
+      "Expenditure is reported as median [Q1, Q3]. Other continuous variables are reported as mean (SD).",
+      "Available sample sizes are reported where observations are missing.",
+      "All descriptive statistics are unweighted across economy-year observations."
+    )
+  ) %>%
+  theme_booktabs() %>%
+  font(fontname = "Arial", part = "all") %>%
+  fontsize(size = 9, part = "all") %>%
+  fontsize(size = 8, part = "footer") %>%
+  bold(part = "header") %>%
+  align(j = 1, align = "left", part = "all") %>%
+  align(j = 2:6, align = "center", part = "body") %>%
+  align(j = 2:6, align = "center", part = "header") %>%
+  align(align = "left", part = "footer") %>%
+  valign(valign = "center", part = "all") %>%
+  width(j = 1, width = 2.6) %>%
+  width(j = 2:6, width = 1.3) %>%
+  set_table_properties(layout = "fixed")
+
+table1_ft
+```
+
+## 4. Figure 1. Economic Contractions and Health Financing Trends
+
+### 4.1 Define Common Figure Settings
+
+```{r figure_settings}
+year_breaks <- c(2000, 2005, 2010, 2015, 2020, 2023)
+
+common_theme <- theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 11),
+    legend.position = "bottom",
+    legend.title = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+```
+
+### 4.2 Panel A: Economic Contraction Heatmap
+
+```{r figure1a}
+contraction_plot_data <- analysis_data %>%
+  mutate(
+    economy = case_when(
+      country == "BruneiDarussalam" ~ "Brunei Darussalam",
+      country == "PapuaNewGuinea" ~ "Papua New Guinea",
+      country == "NewZealand" ~ "New Zealand",
+      country == "UnitedStates" ~ "United States",
+      country == "VietNam" ~ "Viet Nam",
+      TRUE ~ country
+    ),
+
+    economy = factor(
+      economy,
+      levels = rev(sort(unique(economy)))
+    ),
+
+    status = case_when(
+      contraction_onset == 1 ~ "Contraction onset",
+      contraction_onset == 0 ~ "Non-contraction",
+      TRUE ~ "Not eligible"
+    ),
+
+    status = factor(
+      status,
+      levels = c(
+        "Contraction onset",
+        "Non-contraction",
+        "Not eligible"
+      )
+    )
+  )
+
+p1 <- ggplot(
+  contraction_plot_data,
+  aes(x = year, y = economy, fill = status)
+) +
+  geom_tile(color = "white", linewidth = 0.25) +
+  scale_fill_manual(
+    values = c(
+      "Contraction onset" = "#B54A3A",
+      "Non-contraction" = "#C3D8E5",
+      "Not eligible" = "#E6E6E6"
+    )
+  ) +
+  scale_x_continuous(
+    breaks = year_breaks,
+    expand = c(0, 0)
+  ) +
+  scale_y_discrete(expand = c(0, 0)) +
+  labs(
+    title = "A. Economic contraction onsets",
+    x = NULL,
+    y = NULL
+  ) +
+  common_theme +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.y = element_text(size = 8)
+  )
+
+p1
+```
+
+### 4.3 Panel B: Real Health Expenditure Trends
+
+```{r figure1b}
+# Construct economy-specific expenditure indices
+# Reference year: 2000 = 100
+
+spending_trend <- analysis_data %>%
+  group_by(id) %>%
+  mutate(
+    GHE = 100 * ghe_real / ghe_real[year == 2000],
+    OOP = 100 * oop_real / oop_real[year == 2000]
+  ) %>%
+  ungroup() %>%
+  select(year, GHE, OOP) %>%
+  pivot_longer(
+    cols = c(GHE, OOP),
+    names_to = "Spending_type",
+    values_to = "Index"
+  ) %>%
+  group_by(year, Spending_type) %>%
+  summarise(
+    Median = median(Index),
+    Q1 = quantile(Index, 0.25),
+    Q3 = quantile(Index, 0.75),
+    .groups = "drop"
+  )
+
+p2 <- ggplot(
+  spending_trend,
+  aes(
+    x = year,
+    y = Median,
+    color = Spending_type,
+    group = Spending_type
+  )
+) +
+  geom_hline(
+    yintercept = 100,
+    linetype = "dotted",
+    color = "grey60"
+  ) +
+  geom_ribbon(
+    aes(ymin = Q1, ymax = Q3, fill = Spending_type),
+    alpha = 0.15,
+    color = NA,
+    show.legend = FALSE
+  ) +
+  geom_line(
+    aes(linetype = Spending_type),
+    linewidth = 0.9
+  ) +
+  scale_color_manual(
+    values = c(GHE = "#0072B2", OOP = "#D55E00")
+  ) +
+  scale_fill_manual(
+    values = c(GHE = "#0072B2", OOP = "#D55E00")
+  ) +
+  scale_linetype_manual(
+    values = c(GHE = "solid", OOP = "dashed")
+  ) +
+  scale_x_continuous(breaks = year_breaks) +
+  labs(
+    title = "B. Real health expenditure trends",
+    x = "Year",
+    y = "Expenditure index (2000 = 100)"
+  ) +
+  common_theme
+
+p2
+```
+
+### 4.4 Panel C: Public Financing Share Trends
+
+```{r figure1c}
+public_financing_trend <- analysis_data %>%
+  group_by(year) %>%
+  summarise(
+    Median = median(GHE.CHE.P),
+    Q1 = quantile(GHE.CHE.P, 0.25),
+    Q3 = quantile(GHE.CHE.P, 0.75),
+    .groups = "drop"
+  )
+
+p3 <- ggplot(
+  public_financing_trend,
+  aes(x = year, y = Median)
+) +
+  geom_ribbon(
+    aes(ymin = Q1, ymax = Q3),
+    fill = "#009E73",
+    alpha = 0.15
+  ) +
+  geom_line(
+    color = "#009E73",
+    linewidth = 0.9
+  ) +
+  scale_x_continuous(breaks = year_breaks) +
+  scale_y_continuous(
+    limits = c(0, 100),
+    breaks = seq(0, 100, 20)
+  ) +
+  labs(
+    title = "C. Public financing share",
+    x = "Year",
+    y = "Public financing share (%)"
+  ) +
+  common_theme
+
+p3
+```
+
+### 4.5 Combine All Panels
+
+```{r figure1, fig.width=9.2, fig.height=8.5, dpi=300}
+figure1 <- (p1 / (p2 | p3)) +
+  plot_layout(heights = c(1.65, 1))
+
+figure1
+```
+
+## 5. Export Table and Figure
+
+```{r export_results}
+# Create output directories
+dir.create(
+  "outputs/tables",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+dir.create(
+  "outputs/figures",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# Export Table 1 as an editable Word table
+landscape_section <- officer::prop_section(
+  page_size = officer::page_size(orient = "landscape"),
+  page_margins = officer::page_mar(
+    top = 0.7,
+    bottom = 0.7,
+    left = 0.7,
+    right = 0.7
+  )
+)
+
+save_as_docx(
+  values = setNames(list(table1_ft), table1_title),
+  path = "outputs/tables/Table_1.docx",
+  pr_section = landscape_section
+)
+
+# Export Table 1 as CSV
+write.csv(
+  table1,
+  "outputs/tables/Table_1.csv",
+  row.names = FALSE
+)
+
+# Export Figure 1 as a high-resolution image
+ggsave(
+  "outputs/figures/Figure_1.png",
+  plot = figure1,
+  width = 9.2,
+  height = 8.5,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+
+# Export Figure 1 as a vector graphic
+ggsave(
+  "outputs/figures/Figure_1.pdf",
+  plot = figure1,
+  width = 9.2,
+  height = 8.5,
+  units = "in",
+  bg = "white"
+)
+```
