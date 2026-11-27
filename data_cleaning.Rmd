@@ -1,0 +1,365 @@
+---
+title: "data_cleaning"
+output: html_document
+---
+
+## 1. Load Packages and Import Data
+
+```{r import_data, message=FALSE}
+library(readxl)
+library(dplyr)
+
+data <- read_excel("data.xlsx", sheet = "Sheet1")
+
+str(data)
+head(data)
+```
+
+## 2. Data Cleaning and Quality Assessment
+
+```{r data_cleaning}
+# Required variables
+required_vars <- c(
+  "country", "id", "year", "GDP.PC.G",
+  "GHE.PC", "OOP.PC", "GHE.CHE.P", "HEX.PC",
+  "GDP.DEFL", "EXR.LCU.USD", "POPAG.P", "UEM.P", "URB.P"
+)
+
+stopifnot(all(required_vars %in% names(data)))
+
+# Check numeric variables
+numeric_vars <- setdiff(required_vars, "country")
+
+stopifnot(
+  all(sapply(data[numeric_vars], is.numeric)),
+  all(sapply(data[numeric_vars], function(x) all(is.finite(x)))),
+  !anyNA(data$country)
+)
+
+# Create a separate dataset and standardize variable types
+data_clean <- data %>%
+  mutate(
+    country = trimws(as.character(country)),
+    id = as.integer(id),
+    year = as.integer(year)
+  ) %>%
+  arrange(id, year)
+
+# Check missing values
+colSums(is.na(data_clean))
+
+# Check duplicated economy-year observations
+data_clean %>%
+  count(id, year) %>%
+  filter(n > 1)
+
+# Verify balanced panel structure
+stopifnot(
+  nrow(data_clean) == 456,
+  n_distinct(data_clean$id) == 19,
+  n_distinct(data_clean$country) == 19,
+  nrow(distinct(data_clean, id, country)) == 19,
+  !anyDuplicated(data_clean[c("id", "year")]),
+  setequal(data_clean$year, 2000:2023),
+  all(count(data_clean, id)$n == 24)
+)
+
+# Check variables requiring strictly positive values
+positive_vars <- c(
+  "GHE.PC", "OOP.PC", "HEX.PC",
+  "GDP.DEFL", "EXR.LCU.USD"
+)
+
+stopifnot(
+  all(sapply(data_clean[positive_vars], function(x) all(x > 0)))
+)
+
+# Check percentage variables
+percentage_vars <- c(
+  "GHE.CHE.P", "POPAG.P", "UEM.P", "URB.P"
+)
+
+stopifnot(
+  all(sapply(
+    data_clean[percentage_vars],
+    function(x) all(x >= 0 & x <= 100)
+  ))
+)
+
+# Data quality summary
+data_clean %>%
+  summarise(
+    Economies = n_distinct(id),
+    Start_year = min(year),
+    End_year = max(year),
+    Observations = n(),
+    Missing_values = sum(is.na(data_clean))
+  )
+```
+
+## 3. Convert Nominal Health Expenditure into Real Expenditure
+
+```{r real_health_expenditure}
+data_clean <- data_clean %>%
+  group_by(id) %>%
+  mutate(
+    # Rebase the GDP deflator to 2015 = 100
+    deflator_2015 = 100 * GDP.DEFL / GDP.DEFL[year == 2015],
+
+    # Fixed exchange rate in 2015
+    fx_2015 = EXR.LCU.USD[year == 2015],
+
+    # Conversion factor: current USD to real 2015 USD
+    conversion_factor =
+      (EXR.LCU.USD / fx_2015) / (deflator_2015 / 100),
+
+    # Real per capita health expenditure
+    ghe_real = GHE.PC * conversion_factor,
+    oop_real = OOP.PC * conversion_factor,
+    hex_real = HEX.PC * conversion_factor,
+
+    # Natural logarithm of real expenditure
+    ln_ghe = log(ghe_real),
+    ln_oop = log(oop_real),
+    ln_hex = log(hex_real),
+
+    # Log ratio of government to out-of-pocket expenditure
+    ln_ghe_oop_ratio = ln_ghe - ln_oop
+  ) %>%
+  ungroup()
+
+# Verify conversion in the reference year
+base_check <- data_clean %>%
+  filter(year == 2015)
+
+stopifnot(
+  all(near(base_check$ghe_real, base_check$GHE.PC)),
+  all(near(base_check$oop_real, base_check$OOP.PC)),
+  all(near(base_check$hex_real, base_check$HEX.PC))
+)
+```
+
+## 4. Construct Economic Contraction Variables
+
+```{r economic_contraction}
+data_clean <- data_clean %>%
+  group_by(id) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(
+    # Previous-year real GDP per capita growth
+    gdp_growth_l1 = lag(GDP.PC.G, 1),
+
+    # Any year with negative economic growth
+    negative_growth = as.integer(GDP.PC.G < 0),
+
+    # Eligible comparison years: previous-year growth >= 0
+    at_risk = !is.na(gdp_growth_l1) & gdp_growth_l1 >= 0,
+
+    # Economic contraction onset
+    contraction_onset = case_when(
+      !at_risk ~ NA_integer_,
+      GDP.PC.G < 0 ~ 1L,
+      GDP.PC.G >= 0 ~ 0L
+    ),
+
+    # Contraction severity in percentage points
+    contraction_depth = if_else(
+      at_risk,
+      pmax(-GDP.PC.G, 0),
+      NA_real_
+    ),
+
+    # Alternative contraction threshold: below -1%
+    contraction_m1 = case_when(
+      !at_risk ~ NA_integer_,
+      GDP.PC.G < -1 ~ 1L,
+      GDP.PC.G >= 0 ~ 0L,
+      TRUE ~ NA_integer_
+    ),
+
+    # Alternative contraction threshold: below -2%
+    contraction_m2 = case_when(
+      !at_risk ~ NA_integer_,
+      GDP.PC.G < -2 ~ 1L,
+      GDP.PC.G >= 0 ~ 0L,
+      TRUE ~ NA_integer_
+    )
+  ) %>%
+  ungroup()
+
+# Number of contraction onsets
+sum(data_clean$contraction_onset == 1, na.rm = TRUE)
+
+# Contraction onsets by economy
+data_clean %>%
+  group_by(country) %>%
+  summarise(
+    Contraction_events = sum(contraction_onset == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+## 5. Construct Public Financing and Control Variables
+
+```{r explanatory_variables}
+data_clean <- data_clean %>%
+  group_by(id) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(
+    # Lagged public financing shares
+    public_share_l1 = lag(GHE.CHE.P, 1),
+    public_share_l2 = lag(GHE.CHE.P, 2),
+
+    # Average public financing share over the preceding three years
+    public_share_avg3 = (
+      lag(GHE.CHE.P, 1) +
+      lag(GHE.CHE.P, 2) +
+      lag(GHE.CHE.P, 3)
+    ) / 3,
+
+    # Primary moderator: centered at 60%, scaled per 10 percentage points
+    public_c10 = (public_share_l2 - 60) / 10,
+
+    # Alternative moderators for sensitivity analyses
+    public_c10_l1 = (public_share_l1 - 60) / 10,
+    public_c10_avg3 = (public_share_avg3 - 60) / 10,
+
+    # Lagged control variables
+    aging_l1 = lag(POPAG.P, 1),
+    unemployment_l1 = lag(UEM.P, 1),
+    urbanization_l1 = lag(URB.P, 1)
+  ) %>%
+  ungroup()
+```
+
+## 6. Construct Local Projection Outcome Variables
+
+```{r outcome_variables}
+data_clean <- data_clean %>%
+  group_by(id) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(
+    # Government health expenditure
+    y_ghe_h0 = 100 * (ln_ghe - lag(ln_ghe)),
+    y_ghe_h1 = 100 * (lead(ln_ghe, 1) - lag(ln_ghe)),
+    y_ghe_h2 = 100 * (lead(ln_ghe, 2) - lag(ln_ghe)),
+
+    # Out-of-pocket health expenditure
+    y_oop_h0 = 100 * (ln_oop - lag(ln_oop)),
+    y_oop_h1 = 100 * (lead(ln_oop, 1) - lag(ln_oop)),
+    y_oop_h2 = 100 * (lead(ln_oop, 2) - lag(ln_oop)),
+
+    # Total current health expenditure
+    y_hex_h0 = 100 * (ln_hex - lag(ln_hex)),
+    y_hex_h1 = 100 * (lead(ln_hex, 1) - lag(ln_hex)),
+    y_hex_h2 = 100 * (lead(ln_hex, 2) - lag(ln_hex)),
+
+    # Difference between GHE and OOP expenditure responses
+    y_ratio_h0 = y_ghe_h0 - y_oop_h0,
+    y_ratio_h1 = y_ghe_h1 - y_oop_h1,
+    y_ratio_h2 = y_ghe_h2 - y_oop_h2,
+
+    # Pre-contraction spending growth for pre-trend checks
+    pre_ghe_growth = 100 * (lag(ln_ghe, 1) - lag(ln_ghe, 2)),
+    pre_oop_growth = 100 * (lag(ln_oop, 1) - lag(ln_oop, 2)),
+    pre_hex_growth = 100 * (lag(ln_hex, 1) - lag(ln_hex, 2)),
+
+    pre_ratio_growth = pre_ghe_growth - pre_oop_growth
+  ) %>%
+  ungroup()
+```
+
+## 7. Define Analytical Samples
+
+```{r analytical_samples}
+analysis_data <- data_clean %>%
+  mutate(
+    # RQ1: health expenditure dynamics
+    rq1_h0 = at_risk & complete.cases(
+      contraction_onset,
+      gdp_growth_l1,
+      aging_l1,
+      unemployment_l1,
+      urbanization_l1,
+      y_ghe_h0,
+      y_oop_h0,
+      y_hex_h0
+    ),
+
+    rq1_h1 = rq1_h0 & complete.cases(
+      y_ghe_h1, y_oop_h1, y_hex_h1
+    ),
+
+    rq1_h2 = rq1_h1 & complete.cases(
+      y_ghe_h2, y_oop_h2, y_hex_h2
+    ),
+
+    # RQ2: moderating role of public financing
+    rq2_h0 = rq1_h0 & !is.na(public_c10),
+    rq2_h1 = rq1_h1 & !is.na(public_c10),
+    rq2_h2 = rq1_h2 & !is.na(public_c10),
+
+    # Pre-COVID sensitivity samples
+    # All outcome observations must end by 2019
+    rq1_pre_covid = rq1_h2 & (year + 2 <= 2019),
+    rq2_pre_covid = rq2_h2 & (year + 2 <= 2019)
+  )
+
+# Common-horizon sample for RQ1
+data_rq1 <- analysis_data %>%
+  filter(rq1_h2)
+
+# Common-horizon sample for RQ2
+data_rq2 <- analysis_data %>%
+  filter(rq2_h2)
+```
+
+## 8. Verify the Analysis-Ready Dataset
+
+```{r final_validation}
+# Summary of available analytical samples
+sample_flags <- c(
+  "rq1_h0", "rq1_h1", "rq1_h2",
+  "rq2_h0", "rq2_h1", "rq2_h2"
+)
+
+sample_summary <- tibble(
+  Sample = sample_flags,
+
+  Observations = sapply(
+    sample_flags,
+    function(x) sum(analysis_data[[x]])
+  ),
+
+  Contraction_events = sapply(
+    sample_flags,
+    function(x) {
+      sum(
+        analysis_data$contraction_onset[analysis_data[[x]]] == 1,
+        na.rm = TRUE
+      )
+    }
+  )
+)
+
+print(sample_summary)
+
+# Verify expected sample counts
+stopifnot(
+  nrow(analysis_data) == 456,
+  sum(analysis_data$contraction_onset == 1, na.rm = TRUE) == 53,
+  nrow(data_rq1) == 326,
+  sum(data_rq1$contraction_onset == 1) == 48,
+  nrow(data_rq2) == 308,
+  sum(data_rq2$contraction_onset == 1) == 42
+)
+
+# Inspect resulting dataset
+glimpse(analysis_data)
+```
+
+## 9. Save Analysis-Ready Dataset
+
+```{r save_data}
+saveRDS(analysis_data, "analysis_data.rds")
+```
