@@ -1,0 +1,1279 @@
+---
+title: "dignostic_analysis"
+output: html_document
+---
+
+## 1. Load Packages and Analytical Samples
+
+```{r setup, message=FALSE}
+# Install missing packages
+packages <- c(
+  "dplyr",
+  "tidyr",
+  "ggplot2",
+  "clubSandwich"
+)
+
+missing_packages <- setdiff(
+  packages,
+  rownames(installed.packages())
+)
+
+if (length(missing_packages) > 0) {
+  install.packages(
+    missing_packages,
+    repos = "https://cloud.r-project.org"
+  )
+}
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(clubSandwich)
+
+# Import analysis-ready dataset
+analysis_data <- readRDS("analysis_data.rds")
+
+# Primary analytical samples
+data_rq1 <- analysis_data %>%
+  filter(rq1_h2) %>%
+  arrange(id, year)
+
+data_rq2 <- analysis_data %>%
+  filter(rq2_h2) %>%
+  arrange(id, year)
+
+samples <- list(
+  RQ1 = data_rq1,
+  RQ2 = data_rq2
+)
+
+# Verify sample sizes
+stopifnot(
+  nrow(data_rq1) == 326,
+  nrow(data_rq2) == 308,
+  sum(data_rq1$contraction_onset == 1) == 48,
+  sum(data_rq2$contraction_onset == 1) == 42
+)
+
+# Define control variables
+controls <- c(
+  "gdp_growth_l1",
+  "aging_l1",
+  "unemployment_l1",
+  "urbanization_l1"
+)
+
+# Prespecified explanatory variables
+rhs <- list(
+  RQ1 = c(
+    "contraction_onset",
+    controls
+  ),
+
+  RQ2 = c(
+    "contraction_onset",
+    "public_c10",
+    "contraction_onset:public_c10",
+    controls
+  )
+)
+
+# Main coefficients of interest
+key_terms <- list(
+  RQ1 = "contraction_onset",
+  RQ2 = c(
+    "contraction_onset",
+    "contraction_onset:public_c10"
+  )
+)
+
+# Output directory
+output_dir <- "outputs/diagnostics"
+
+dir.create(
+  output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+```
+
+## 2. Analytical Sample and Common Support Diagnostics
+
+### 2.1 Sample Overview
+
+```{r sample_overview}
+sample_overview <- bind_rows(
+  lapply(names(samples), function(q) {
+
+    d <- samples[[q]]
+
+    tibble(
+      RQ = q,
+      Observations = nrow(d),
+      Economies = n_distinct(d$id),
+      Contraction_onsets = sum(d$contraction_onset == 1),
+      Non_contraction = sum(d$contraction_onset == 0),
+      Economies_with_onsets = n_distinct(
+        d$id[d$contraction_onset == 1]
+      )
+    )
+  })
+)
+
+sample_overview
+```
+
+### 2.2 Analytical Support by Year
+
+```{r annual_support}
+annual_support <- bind_rows(
+  lapply(names(samples), function(q) {
+
+    samples[[q]] %>%
+      group_by(year) %>%
+      summarise(
+        Observations = n(),
+        Contraction_onsets = sum(contraction_onset == 1),
+        Non_contraction = sum(contraction_onset == 0),
+        .groups = "drop"
+      ) %>%
+      mutate(
+        RQ = q,
+        Both_groups = Contraction_onsets > 0 &
+          Non_contraction > 0,
+        .before = 1
+      )
+  })
+)
+
+print(annual_support, n = Inf)
+```
+
+### 2.3 Analytical Support by Economy
+
+```{r economy_support}
+economy_support <- bind_rows(
+  lapply(names(samples), function(q) {
+
+    samples[[q]] %>%
+      group_by(id, country) %>%
+      summarise(
+        Observations = n(),
+        Contraction_onsets = sum(contraction_onset == 1),
+        Non_contraction = sum(contraction_onset == 0),
+        .groups = "drop"
+      ) %>%
+      mutate(
+        RQ = q,
+        Both_groups = Contraction_onsets > 0 &
+          Non_contraction > 0,
+        .before = 1
+      )
+  })
+)
+
+print(economy_support, n = Inf)
+```
+
+### 2.4 Public Financing Common Support
+
+```{r public_financing_support}
+financing_data <- data_rq2 %>%
+  mutate(
+    Group = factor(
+      contraction_onset,
+      levels = c(0, 1),
+      labels = c(
+        "Non-contraction",
+        "Contraction onset"
+      )
+    )
+  )
+
+public_support <- financing_data %>%
+  group_by(Group) %>%
+  summarise(
+    N = n(),
+    Minimum = min(public_share_l2),
+    Q1 = quantile(public_share_l2, 0.25),
+    Median = median(public_share_l2),
+    Q3 = quantile(public_share_l2, 0.75),
+    Maximum = max(public_share_l2),
+    .groups = "drop"
+  )
+
+public_support
+```
+
+```{r financing_overlap}
+# Examine overlap of observed financing ranges
+financing_overlap <- function(d) {
+
+  x1 <- d$public_share_l2[d$contraction_onset == 1]
+  x0 <- d$public_share_l2[d$contraction_onset == 0]
+
+  if (length(x1) == 0 || length(x0) == 0) {
+
+    return(tibble(
+      Onsets = length(x1),
+      Controls = length(x0),
+      Overlap_lower = NA_real_,
+      Overlap_upper = NA_real_,
+      Range_overlap = NA
+    ))
+  }
+
+  lower <- max(min(x1), min(x0))
+  upper <- min(max(x1), max(x0))
+
+  tibble(
+    Onsets = length(x1),
+    Controls = length(x0),
+    Overlap_lower = lower,
+    Overlap_upper = upper,
+    Range_overlap = lower <= upper
+  )
+}
+
+public_overlap_overall <- financing_overlap(data_rq2)
+
+public_overlap_by_year <- data_rq2 %>%
+  group_by(year) %>%
+  group_modify(~ financing_overlap(.x)) %>%
+  ungroup()
+
+public_overlap_overall
+print(public_overlap_by_year, n = Inf)
+```
+
+```{r financing_support_plot, fig.width=6, fig.height=5}
+p_support <- ggplot(
+  financing_data,
+  aes(x = Group, y = public_share_l2)
+) +
+  geom_boxplot(
+    width = 0.45,
+    fill = "#C3D8E5",
+    outlier.shape = NA
+  ) +
+  geom_point(
+    position = position_jitter(
+      width = 0.15,
+      height = 0,
+      seed = 2026
+    ),
+    alpha = 0.45,
+    size = 1.5
+  ) +
+  scale_y_continuous(
+    limits = c(0, 100)
+  ) +
+  labs(
+    title = "Distribution of pre-contraction public financing",
+    x = NULL,
+    y = "Public financing share at t-2 (%)"
+  ) +
+  theme_minimal(base_size = 11)
+
+p_support
+
+ggsave(
+  file.path(output_dir, "Public_Financing_Support.pdf"),
+  plot = p_support,
+  width = 6,
+  height = 5
+)
+```
+
+## 3. Multicollinearity Assessment
+
+### 3.1 Construct the Explanatory Variable Matrix
+
+```{r predictor_matrix}
+predictor_matrix <- function(d, rq) {
+
+  X <- model.matrix(
+    reformulate(rhs[[rq]]),
+    data = d
+  )
+
+  # Remove intercept
+  X[, -1, drop = FALSE]
+}
+```
+
+### 3.2 Fixed-Effects-Adjusted VIF
+
+```{r within_vif}
+design_diagnostics <- function(d, rq) {
+
+  X <- predictor_matrix(d, rq)
+
+  # Economy and year fixed effects
+  FE <- model.matrix(
+    ~ factor(id) + factor(year),
+    data = d
+  )
+
+  # Residualize explanatory variables against fixed effects
+  X_within <- qr.resid(qr(FE), X)
+  colnames(X_within) <- colnames(X)
+
+  within_sd <- apply(X_within, 2, sd)
+
+  if (any(within_sd < 1e-10)) {
+    stop("A predictor has no remaining variation after fixed effects.")
+  }
+
+  # Standardize the residualized design matrix
+  X_scaled <- scale(X_within)
+
+  design_rank <- qr(X_scaled)$rank
+
+  if (design_rank < ncol(X_scaled)) {
+    stop("The fixed-effects-adjusted design matrix is rank deficient.")
+  }
+
+  # Calculate VIF for each explanatory variable
+  vif_values <- sapply(
+    seq_len(ncol(X_scaled)),
+    function(j) {
+
+      xj <- X_scaled[, j]
+
+      other_X <- X_scaled[, -j, drop = FALSE]
+
+      e <- qr.resid(qr(other_X), xj)
+
+      sum(xj^2) / sum(e^2)
+    }
+  )
+
+  vif_table <- tibble(
+    RQ = rq,
+    Variable = colnames(X),
+    Raw_SD = apply(X, 2, sd),
+    Within_FE_SD = within_sd,
+    VIF = as.numeric(vif_values)
+  )
+
+  design_summary <- tibble(
+    RQ = rq,
+    Observations = nrow(d),
+    Predictor_columns = ncol(X),
+    Within_rank = design_rank,
+    Condition_number = kappa(
+      X_scaled,
+      exact = TRUE
+    )
+  )
+
+  # Economy-level partial leverage for key predictors
+  leverage_table <- bind_rows(
+    lapply(key_terms[[rq]], function(term) {
+
+      j <- match(term, colnames(X_scaled))
+
+      z <- qr.resid(
+        qr(X_scaled[, -j, drop = FALSE]),
+        X_scaled[, j]
+      )
+
+      tibble(
+        id = d$id,
+        country = d$country,
+        Information = z^2,
+        Onset = d$contraction_onset
+      ) %>%
+        group_by(id, country) %>%
+        summarise(
+          Observations = n(),
+          Contraction_onsets = sum(Onset),
+          Information = sum(Information),
+          .groups = "drop"
+        ) %>%
+        mutate(
+          RQ = rq,
+          Term = term,
+          Partial_leverage_pct =
+            100 * Information / sum(Information),
+          .before = 1
+        )
+    })
+  )
+
+  list(
+    VIF = vif_table,
+    Summary = design_summary,
+    Correlation = cor(X_within),
+    Leverage = leverage_table
+  )
+}
+
+design_results <- list(
+  RQ1 = design_diagnostics(data_rq1, "RQ1"),
+  RQ2 = design_diagnostics(data_rq2, "RQ2")
+)
+
+vif_table <- bind_rows(
+  design_results$RQ1$VIF,
+  design_results$RQ2$VIF
+)
+
+design_summary <- bind_rows(
+  design_results$RQ1$Summary,
+  design_results$RQ2$Summary
+)
+
+cluster_leverage <- bind_rows(
+  design_results$RQ1$Leverage,
+  design_results$RQ2$Leverage
+)
+
+design_summary
+print(vif_table, n = Inf)
+```
+
+### 3.3 Fixed-Effects-Adjusted Correlation Matrices
+
+```{r correlation_matrix}
+cor_rq1 <- design_results$RQ1$Correlation
+cor_rq2 <- design_results$RQ2$Correlation
+
+round(cor_rq1, 3)
+round(cor_rq2, 3)
+```
+
+## 4. Preliminary Fixed Effects Models
+
+### 4.1 Define the Model and CR2 Functions
+
+```{r model_functions}
+# Two-way fixed-effects model
+fit_twfe <- function(d, rq, outcome) {
+
+  model_formula <- reformulate(
+    c(
+      rhs[[rq]],
+      "factor(id)",
+      "factor(year)"
+    ),
+    response = outcome
+  )
+
+  fit <- lm(
+    model_formula,
+    data = d,
+    na.action = na.fail
+  )
+
+  stopifnot(
+    nobs(fit) == nrow(d),
+    !anyNA(coef(fit))
+  )
+
+  fit
+}
+
+# CR2 inference with Satterthwaite degrees of freedom
+cr2_test <- function(fit, cluster, term, null = 0) {
+
+  V_CR2 <- vcovCR(
+    fit,
+    cluster = cluster,
+    type = "CR2"
+  )
+
+  ct <- as.data.frame(
+    coef_test(
+      fit,
+      vcov = V_CR2,
+      test = "Satterthwaite",
+      coefs = term,
+      null_constants = null
+    )
+  )
+
+  estimate <- ct$beta[1]
+  se <- ct$SE[1]
+  df <- ct$df_Satt[1]
+  critical_value <- qt(0.975, df = df)
+
+  tibble(
+    Estimate = estimate,
+    Null_value = null,
+    SE_CR2 = se,
+    DF_Satterthwaite = df,
+    T_statistic = (estimate - null) / se,
+    CI_lower = estimate - critical_value * se,
+    CI_upper = estimate + critical_value * se,
+    P_value = ct$p_Satt[1]
+  )
+}
+```
+
+### 4.2 Fit Models for All Relevant Outcomes and Horizons
+
+```{r preliminary_models}
+model_specs <- bind_rows(
+
+  expand.grid(
+    RQ = "RQ1",
+    Outcome = c("ghe", "oop", "ratio"),
+    Horizon = 0:2,
+    stringsAsFactors = FALSE
+  ),
+
+  expand.grid(
+    RQ = "RQ2",
+    Outcome = c("ghe", "oop"),
+    Horizon = 0:2,
+    stringsAsFactors = FALSE
+  )
+
+) %>%
+  mutate(
+    Target = paste0(
+      "y_", Outcome, "_h", Horizon
+    ),
+
+    Model = paste(
+      RQ, Outcome,
+      paste0("h", Horizon),
+      sep = "_"
+    )
+  )
+
+diagnostic_models <- list()
+residual_list <- list()
+
+for (k in seq_len(nrow(model_specs))) {
+
+  s <- model_specs[k, ]
+
+  q <- s$RQ
+  d <- samples[[q]]
+
+  fit <- fit_twfe(
+    d,
+    q,
+    s$Target
+  )
+
+  diagnostic_models[[s$Model]] <- fit
+
+  residual_list[[s$Model]] <- tibble(
+    Model = s$Model,
+    RQ = q,
+    Outcome = s$Outcome,
+    Horizon = s$Horizon,
+    id = d$id,
+    country = d$country,
+    year = d$year,
+    Contraction = d$contraction_onset,
+    Fitted = fitted(fit),
+    Residual = resid(fit),
+    Standardized_residual = rstandard(fit),
+    Leverage = hatvalues(fit),
+    Cooks_distance = cooks.distance(fit)
+  )
+}
+
+residual_data <- bind_rows(residual_list)
+
+model_specs
+```
+
+### 4.3 Effective Degrees of Freedom for CR2 Inference
+
+```{r effective_df}
+cr2_df <- bind_rows(
+  lapply(names(samples), function(q) {
+
+    d <- samples[[q]]
+
+    fit <- diagnostic_models[[
+      paste0(q, "_ghe_h0")
+    ]]
+
+    bind_rows(
+      lapply(key_terms[[q]], function(term) {
+
+        result <- cr2_test(
+          fit,
+          cluster = d$id,
+          term = term
+        )
+
+        tibble(
+          RQ = q,
+          Variable = term,
+          Clusters = n_distinct(d$id),
+          DF_Satterthwaite =
+            result$DF_Satterthwaite
+        )
+      })
+    )
+  })
+)
+
+cr2_df
+```
+
+## 5. Residual and Heteroskedasticity Diagnostics
+
+### 5.1 Residual Dispersion by Economy
+
+```{r residual_dispersion}
+residual_scale <- residual_data %>%
+  group_by(
+    RQ, Outcome, Horizon,
+    id, country
+  ) %>%
+  summarise(
+    Observations = n(),
+    Residual_SD = sd(Residual),
+    Residual_RMSE = sqrt(mean(Residual^2)),
+    .groups = "drop"
+  )
+
+residual_summary <- residual_scale %>%
+  group_by(RQ, Outcome, Horizon) %>%
+  summarise(
+    Minimum_RMSE = min(Residual_RMSE),
+    Median_RMSE = median(Residual_RMSE),
+    Maximum_RMSE = max(Residual_RMSE),
+
+    RMSE_ratio = ifelse(
+      Minimum_RMSE > 0,
+      Maximum_RMSE / Minimum_RMSE,
+      NA_real_
+    ),
+
+    .groups = "drop"
+  )
+
+print(residual_summary, n = Inf)
+```
+
+### 5.2 Residual Versus Fitted and Scale-Location Plots
+
+```{r residual_plots, fig.width=10, fig.height=8}
+for (q in names(samples)) {
+
+  d <- residual_data %>%
+    filter(RQ == q) %>%
+    mutate(
+      Panel = paste0(
+        toupper(Outcome),
+        ", h = ", Horizon
+      )
+    )
+
+  p_residual <- ggplot(
+    d,
+    aes(x = Fitted, y = Standardized_residual)
+  ) +
+    geom_point(
+      alpha = 0.4,
+      size = 1.2,
+      color = "#0072B2"
+    ) +
+    geom_hline(
+      yintercept = 0,
+      linetype = "dashed"
+    ) +
+    geom_smooth(
+      method = "loess",
+      formula = y ~ x,
+      se = FALSE,
+      linewidth = 0.6,
+      color = "#D55E00"
+    ) +
+    facet_wrap(
+      ~ Panel,
+      ncol = 3,
+      scales = "free"
+    ) +
+    labs(
+      title = paste(q, "Residuals versus fitted values"),
+      x = "Fitted values",
+      y = "Standardized residuals"
+    ) +
+    theme_minimal(base_size = 10)
+
+  p_scale <- ggplot(
+    d,
+    aes(
+      x = Fitted,
+      y = sqrt(abs(Standardized_residual))
+    )
+  ) +
+    geom_point(
+      alpha = 0.4,
+      size = 1.2,
+      color = "#0072B2"
+    ) +
+    geom_smooth(
+      method = "loess",
+      formula = y ~ x,
+      se = FALSE,
+      linewidth = 0.6,
+      color = "#D55E00"
+    ) +
+    facet_wrap(
+      ~ Panel,
+      ncol = 3,
+      scales = "free"
+    ) +
+    labs(
+      title = paste(q, "Scale-location plots"),
+      x = "Fitted values",
+      y = "Square root of absolute standardized residual"
+    ) +
+    theme_minimal(base_size = 10)
+
+  print(p_residual)
+  print(p_scale)
+
+  ggsave(
+    file.path(
+      output_dir,
+      paste0(q, "_Residual_vs_Fitted.pdf")
+    ),
+    plot = p_residual,
+    width = 10,
+    height = 8
+  )
+
+  ggsave(
+    file.path(
+      output_dir,
+      paste0(q, "_Scale_Location.pdf")
+    ),
+    plot = p_scale,
+    width = 10,
+    height = 8
+  )
+}
+```
+
+## 6. Serial Correlation Diagnostics
+
+### 6.1 Calendar-Based Lagged Residual Correlation
+
+```{r residual_serial_correlation}
+safe_cor <- function(x, y, min_n = 3L) {
+
+  keep <- is.finite(x) & is.finite(y)
+
+  if (sum(keep) < min_n) {
+    return(NA_real_)
+  }
+
+  if (
+    sd(x[keep]) < 1e-10 ||
+    sd(y[keep]) < 1e-10
+  ) {
+    return(NA_real_)
+  }
+
+  cor(x[keep], y[keep])
+}
+
+serial_residual_data <- residual_data %>%
+  group_by(Model, id) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(
+    Residual_l1 = if_else(
+      year - lag(year) == 1,
+      lag(Residual),
+      NA_real_
+    )
+  ) %>%
+  ungroup()
+
+serial_correlation_summary <- serial_residual_data %>%
+  group_by(RQ, Outcome, Horizon) %>%
+  summarise(
+    Adjacent_year_pairs = sum(
+      !is.na(Residual_l1)
+    ),
+
+    Lag1_residual_correlation = safe_cor(
+      Residual,
+      Residual_l1
+    ),
+
+    .groups = "drop"
+  )
+
+print(serial_correlation_summary, n = Inf)
+```
+
+### 6.2 Wooldridge-Type First-Difference Test
+
+```{r wooldridge_test}
+# Match the exact preceding calendar year
+exact_lag_index <- function(id, year) {
+
+  match(
+    paste(id, year - 1L, sep = ":"),
+    paste(id, year, sep = ":")
+  )
+}
+
+wooldridge_test <- function(rq, outcome, horizon) {
+
+  d <- samples[[rq]]
+
+  target <- paste0(
+    "y_", outcome, "_h", horizon
+  )
+
+  X <- predictor_matrix(d, rq)
+  y <- d[[target]]
+
+  # Identify consecutive calendar-year observations
+  previous <- exact_lag_index(
+    d$id,
+    d$year
+  )
+
+  j <- which(!is.na(previous))
+
+  # First-differenced predictors and outcome
+  DX <- X[j, , drop = FALSE] -
+    X[previous[j], , drop = FALSE]
+
+  colnames(DX) <- paste0(
+    "dx",
+    seq_len(ncol(DX))
+  )
+
+  fd <- cbind(
+    data.frame(
+      id = d$id[j],
+      year = d$year[j],
+      dy = y[j] - y[previous[j]]
+    ),
+    as.data.frame(DX)
+  )
+
+  # First differencing removes economy fixed effects
+  # Year fixed effects account for changes in annual effects
+  fd_model <- lm(
+    reformulate(
+      c(colnames(DX), "factor(year)"),
+      response = "dy"
+    ),
+    data = fd,
+    na.action = na.fail
+  )
+
+  stopifnot(!anyNA(coef(fd_model)))
+
+  fd$FD_residual <- resid(fd_model)
+
+  # Identify consecutive first-differenced residuals
+  previous_fd <- exact_lag_index(
+    fd$id,
+    fd$year
+  )
+
+  k <- which(!is.na(previous_fd))
+
+  auxiliary_data <- data.frame(
+    id = fd$id[k],
+
+    e = fd$FD_residual[k],
+
+    e_lag = fd$FD_residual[
+      previous_fd[k]
+    ]
+  )
+
+  auxiliary_model <- lm(
+    e ~ 0 + e_lag,
+    data = auxiliary_data,
+    na.action = na.fail
+  )
+
+  # Under the standard null of no serial correlation,
+  # the first-differenced residual coefficient equals -0.5
+  test_result <- cr2_test(
+    auxiliary_model,
+    cluster = auxiliary_data$id,
+    term = "e_lag",
+    null = -0.5
+  )
+
+  bind_cols(
+    tibble(
+      RQ = rq,
+      Outcome = outcome,
+      Horizon = horizon,
+      FD_pairs = nrow(fd),
+      Consecutive_triples = nrow(auxiliary_data),
+      Clusters = n_distinct(auxiliary_data$id)
+    ),
+    test_result
+  )
+}
+
+serial_test_results <- bind_rows(
+  lapply(seq_len(nrow(model_specs)), function(k) {
+
+    wooldridge_test(
+      model_specs$RQ[k],
+      model_specs$Outcome[k],
+      model_specs$Horizon[k]
+    )
+  })
+)
+
+print(serial_test_results, n = Inf)
+```
+
+## 7. Cross-Sectional Dependence Diagnostics
+
+### 7.1 Pairwise Residual Correlations
+
+```{r cross_sectional_dependence}
+# Minimum shared years for descriptive correlations
+min_shared_years <- 8L
+
+cross_section_pairs <- bind_rows(
+  lapply(
+    split(residual_data, residual_data$Model),
+    function(d) {
+
+      wide <- d %>%
+        select(year, country, Residual) %>%
+        pivot_wider(
+          names_from = country,
+          values_from = Residual
+        )
+
+      U <- as.matrix(
+        wide %>% select(-year)
+      )
+
+      pairs <- combn(
+        seq_len(ncol(U)),
+        2
+      )
+
+      bind_rows(
+        lapply(seq_len(ncol(pairs)), function(k) {
+
+          a <- pairs[1, k]
+          b <- pairs[2, k]
+
+          x <- U[, a]
+          y <- U[, b]
+
+          tibble(
+            RQ = d$RQ[1],
+            Outcome = d$Outcome[1],
+            Horizon = d$Horizon[1],
+            Economy_1 = colnames(U)[a],
+            Economy_2 = colnames(U)[b],
+
+            Shared_years = sum(
+              is.finite(x) & is.finite(y)
+            ),
+
+            Residual_correlation = safe_cor(
+              x,
+              y,
+              min_n = min_shared_years
+            )
+          )
+        })
+      )
+    }
+  )
+)
+
+cross_section_summary <- cross_section_pairs %>%
+  group_by(RQ, Outcome, Horizon) %>%
+  summarise(
+    Total_pairs = n(),
+
+    Available_pairs = sum(
+      is.finite(Residual_correlation)
+    ),
+
+    Median_shared_years = median(Shared_years),
+
+    Mean_correlation = mean(
+      Residual_correlation,
+      na.rm = TRUE
+    ),
+
+    Mean_absolute_correlation = mean(
+      abs(Residual_correlation),
+      na.rm = TRUE
+    ),
+
+    Maximum_absolute_correlation = max(
+      abs(Residual_correlation),
+      na.rm = TRUE
+    ),
+
+    .groups = "drop"
+  )
+
+print(cross_section_summary, n = Inf)
+```
+
+### 7.2 Cross-Sectional Residual Correlation Heatmap
+
+```{r cross_section_heatmap, fig.width=12, fig.height=7}
+# Display RQ2 models at h = 2
+cs_plot_data <- cross_section_pairs %>%
+  filter(RQ == "RQ2", Horizon == 2)
+
+# Construct the symmetric correlation matrix
+cs_mirror <- cs_plot_data
+
+cs_mirror$Economy_1 <- cs_plot_data$Economy_2
+cs_mirror$Economy_2 <- cs_plot_data$Economy_1
+
+cs_plot_data <- bind_rows(
+  cs_plot_data,
+  cs_mirror
+)
+
+p_correlation <- ggplot(
+  cs_plot_data,
+  aes(
+    x = Economy_2,
+    y = Economy_1,
+    fill = Residual_correlation
+  )
+) +
+  geom_tile() +
+  scale_fill_gradient2(
+    low = "#D55E00",
+    mid = "white",
+    high = "#0072B2",
+    midpoint = 0,
+    limits = c(-1, 1),
+    na.value = "grey85"
+  ) +
+  facet_wrap(
+    ~ Outcome,
+    nrow = 1
+  ) +
+  coord_equal() +
+  labs(
+    title = "Cross-sectional residual correlations (RQ2, h = 2)",
+    x = NULL,
+    y = NULL,
+    fill = "Correlation"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(
+    panel.grid = element_blank(),
+
+    axis.text.x = element_text(
+      angle = 90,
+      vjust = 0.5,
+      hjust = 1,
+      size = 7
+    ),
+
+    axis.text.y = element_text(size = 7)
+  )
+
+p_correlation
+
+ggsave(
+  file.path(
+    output_dir,
+    "Cross_Sectional_Correlation_Heatmap.pdf"
+  ),
+  plot = p_correlation,
+  width = 12,
+  height = 7
+)
+```
+
+## 8. Pre-Trend Assessment
+
+```{r pretrend_test}
+pre_outcomes <- c(
+  "pre_ghe_growth",
+  "pre_oop_growth",
+  "pre_ratio_growth"
+)
+
+# Require complete pre-contraction observations
+pre_data <- data_rq1[
+  complete.cases(data_rq1[pre_outcomes]),
+]
+
+stopifnot(
+  nrow(pre_data) == 308,
+  sum(pre_data$contraction_onset == 1) == 42
+)
+
+pretrend_results <- bind_rows(
+  lapply(pre_outcomes, function(outcome) {
+
+    fit <- fit_twfe(
+      pre_data,
+      "RQ1",
+      outcome
+    )
+
+    result <- cr2_test(
+      fit,
+      cluster = pre_data$id,
+      term = "contraction_onset",
+      null = 0
+    )
+
+    bind_cols(
+      tibble(
+        Outcome = outcome,
+        Observations = nrow(pre_data),
+        Contraction_onsets = sum(
+          pre_data$contraction_onset == 1
+        ),
+        Clusters = n_distinct(pre_data$id)
+      ),
+
+      result
+    )
+  })
+)
+
+# Adjustment for multiple pre-trend assessments
+pretrend_results <- pretrend_results %>%
+  mutate(
+    P_value_Holm = p.adjust(
+      P_value,
+      method = "holm"
+    )
+  )
+
+pretrend_results
+```
+
+## 9. Influential Observation Diagnostics
+
+### 9.1 Economy-Level Partial Leverage
+
+```{r cluster_leverage}
+top_leverage <- cluster_leverage %>%
+  group_by(RQ, Term) %>%
+  slice_max(
+    order_by = Partial_leverage_pct,
+    n = 5,
+    with_ties = FALSE
+  ) %>%
+  ungroup() %>%
+  select(
+    RQ,
+    Term,
+    country,
+    Observations,
+    Contraction_onsets,
+    Partial_leverage_pct
+  )
+
+print(top_leverage, n = Inf)
+```
+
+### 9.2 Observations with Large Standardized Residuals
+
+```{r influential_observations}
+influential_observations <- residual_data %>%
+  filter(is.finite(Standardized_residual)) %>%
+  group_by(RQ, Outcome, Horizon) %>%
+  slice_max(
+    order_by = abs(Standardized_residual),
+    n = 5,
+    with_ties = FALSE
+  ) %>%
+  ungroup() %>%
+  select(
+    RQ,
+    Outcome,
+    Horizon,
+    country,
+    year,
+    Contraction,
+    Fitted,
+    Residual,
+    Standardized_residual,
+    Leverage,
+    Cooks_distance
+  )
+
+print(influential_observations, n = Inf)
+```
+
+## 10. Export Diagnostic Results
+
+```{r export_diagnostics}
+diagnostic_tables <- list(
+  Sample_Overview = sample_overview,
+  Annual_Support = annual_support,
+  Economy_Support = economy_support,
+  Public_Financing_Support = public_support,
+  Public_Financing_Overlap = public_overlap_overall,
+  Public_Financing_Overlap_by_Year = public_overlap_by_year,
+  Design_Matrix_Check = design_summary,
+  Within_FE_VIF = vif_table,
+  CR2_Degrees_of_Freedom = cr2_df,
+  Residual_Scale_by_Economy = residual_scale,
+  Residual_Diagnostics = residual_summary,
+  Residual_Serial_Correlation = serial_correlation_summary,
+  Wooldridge_Serial_Test = serial_test_results,
+  Cross_Sectional_Correlations = cross_section_pairs,
+  Cross_Sectional_Summary = cross_section_summary,
+  Pretrend_CR2_Test = pretrend_results,
+  Cluster_Leverage = cluster_leverage,
+  Influential_Observations = influential_observations
+)
+
+for (nm in names(diagnostic_tables)) {
+
+  write.csv(
+    diagnostic_tables[[nm]],
+    file.path(
+      output_dir,
+      paste0(nm, ".csv")
+    ),
+    row.names = FALSE
+  )
+}
+
+# Export fixed-effects-adjusted correlation matrices
+write.csv(
+  cor_rq1,
+  file.path(
+    output_dir,
+    "RQ1_Within_FE_Correlation.csv"
+  )
+)
+
+write.csv(
+  cor_rq2,
+  file.path(
+    output_dir,
+    "RQ2_Within_FE_Correlation.csv"
+  )
+)
+
+# Record R and package versions
+writeLines(
+  capture.output(sessionInfo()),
+  file.path(output_dir, "Session_Info.txt")
+)
+```
