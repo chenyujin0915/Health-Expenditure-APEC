@@ -1,0 +1,911 @@
+---
+title: "RQ1"
+output: html_document
+---
+
+# RQ1. Dynamic Responses of Health Expenditure to Economic Contractions
+
+## 1. Packages and Output Directories
+
+```{r rq1_setup, message=FALSE}
+packages <- c(
+  "dplyr",
+  "ggplot2",
+  "clubSandwich",
+  "flextable",
+  "officer"
+)
+
+missing_packages <- setdiff(
+  packages,
+  rownames(installed.packages())
+)
+
+if (length(missing_packages) > 0) {
+  install.packages(
+    missing_packages,
+    repos = "https://cloud.r-project.org"
+  )
+}
+
+invisible(
+  lapply(packages, library, character.only = TRUE)
+)
+
+dir.create(
+  "outputs/tables",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+dir.create(
+  "outputs/figures",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+alpha <- 0.05
+horizons <- 0:2
+outcomes <- c("ghe", "oop", "ratio")
+
+controls <- c(
+  "gdp_growth_l1",
+  "aging_l1",
+  "unemployment_l1",
+  "urbanization_l1"
+)
+
+target_term <- "contraction_onset"
+
+rhs <- c(
+  target_term,
+  controls,
+  "factor(id)",
+  "factor(year)"
+)
+```
+
+## 2. Load the Common Analytical Sample
+
+```{r rq1_sample}
+analysis_data <- readRDS("analysis_data.rds")
+
+outcome_vars <- unlist(
+  lapply(
+    outcomes,
+    function(o) paste0("y_", o, "_h", horizons)
+  ),
+  use.names = FALSE
+)
+
+required_vars <- c(
+  "id",
+  "year",
+  "rq1_h2",
+  target_term,
+  controls,
+  outcome_vars
+)
+
+missing_vars <- setdiff(
+  required_vars,
+  names(analysis_data)
+)
+
+if (length(missing_vars) > 0) {
+  stop(
+    "Missing variables: ",
+    paste(missing_vars, collapse = ", ")
+  )
+}
+
+# Use the same sample for all three horizons
+data_rq1 <- analysis_data %>%
+  filter(rq1_h2 == TRUE) %>%
+  arrange(id, year) %>%
+  as.data.frame()
+
+if (is.logical(data_rq1$contraction_onset)) {
+  data_rq1$contraction_onset <-
+    as.integer(data_rq1$contraction_onset)
+}
+
+# Check missing values and duplicated observations
+stopifnot(
+  anyDuplicated(data_rq1[c("id", "year")]) == 0L,
+  all(complete.cases(data_rq1[required_vars])),
+  all(data_rq1$contraction_onset %in% c(0, 1))
+)
+
+numeric_vars <- c(
+  target_term,
+  controls,
+  outcome_vars
+)
+
+stopifnot(
+  all(
+    vapply(
+      data_rq1[numeric_vars],
+      function(x) is.numeric(x) && all(is.finite(x)),
+      logical(1)
+    )
+  )
+)
+
+N <- nrow(data_rq1)
+G <- n_distinct(data_rq1$id)
+n_events <- sum(data_rq1$contraction_onset)
+
+# Confirm consistency with the diagnostic analysis
+if (N != 326 || G != 19 || n_events != 48) {
+  stop("RQ1 sample differs from the diagnostic sample.")
+}
+
+sample_overview <- tibble(
+  Observations = N,
+  Economies = G,
+  Contraction_onsets = n_events,
+  Non_contraction = N - n_events,
+  First_year = min(data_rq1$year),
+  Last_year = max(data_rq1$year)
+)
+
+print(sample_overview)
+
+# Verify the construction of the relative response outcome
+for (h in horizons) {
+  stopifnot(
+    max(
+      abs(
+        data_rq1[[paste0("y_ratio_h", h)]] -
+          (
+            data_rq1[[paste0("y_ghe_h", h)]] -
+              data_rq1[[paste0("y_oop_h", h)]]
+          )
+      )
+    ) < 1e-8
+  )
+}
+```
+
+## 3. Wild Cluster Bootstrap Settings and Function
+
+```{r rq1_bootstrap_function}
+# Common regression design matrix
+X <- model.matrix(
+  reformulate(rhs),
+  data = data_rq1
+)
+
+K <- ncol(X)
+
+target_col <- match(
+  target_term,
+  colnames(X)
+)
+
+qr_full <- qr(X, LAPACK = FALSE)
+
+stopifnot(
+  !is.na(target_col),
+  qr_full$rank == K
+)
+
+# Restricted model under H0: beta = 0
+qr_null <- qr(
+  X[, -target_col, drop = FALSE],
+  LAPACK = FALSE
+)
+
+stopifnot(qr_null$rank == K - 1)
+
+# OLS coefficient weights for the contraction indicator
+a <- as.numeric(
+  qr.coef(qr_full, diag(N))[target_col, ]
+)
+
+cluster_index <- as.integer(
+  factor(data_rq1$id)
+)
+
+# Bootstrap settings
+B <- 9999L
+set.seed(20261130)
+
+# Rademacher weights at the economy level
+W_cluster <- matrix(
+  sample(
+    c(-1, 1),
+    size = G * B,
+    replace = TRUE
+  ),
+  nrow = G,
+  ncol = B
+)
+
+# Conventional cluster-robust finite-sample adjustment
+cr1s_factor <- (G / (G - 1)) * ((N - 1) / (N - K))
+
+cr1s_se <- function(residual_matrix) {
+
+  weighted_residuals <- sweep(
+    as.matrix(residual_matrix),
+    MARGIN = 1,
+    STATS = a,
+    FUN = "*"
+  )
+
+  cluster_scores <- rowsum(
+    weighted_residuals,
+    group = cluster_index,
+    reorder = FALSE
+  )
+
+  sqrt(
+    cr1s_factor * colSums(cluster_scores^2)
+  )
+}
+
+# Restricted wild cluster bootstrap-t
+wild_cluster_p <- function(y) {
+
+  y <- as.numeric(y)
+
+  # Residuals from unrestricted and restricted models
+  e_full <- qr.resid(qr_full, y)
+  e_null <- qr.resid(qr_null, y)
+
+  # Observed t-statistic
+  t_observed <- sum(a * y) / cr1s_se(e_full)
+
+  t_bootstrap <- numeric(B)
+
+  # Process bootstrap draws in batches
+  batch_size <- 500L
+
+  for (start in seq.int(1L, B, by = batch_size)) {
+
+    index <- seq.int(
+      start,
+      min(start + batch_size - 1L, B)
+    )
+
+    # Bootstrap disturbances under the null hypothesis
+    u_star <- sweep(
+      W_cluster[cluster_index, index, drop = FALSE],
+      MARGIN = 1,
+      STATS = e_null,
+      FUN = "*"
+    )
+
+    # Unrestricted bootstrap residuals
+    e_star <- qr.resid(qr_full, u_star)
+
+    # Bootstrap coefficient and standard error
+    beta_star <- drop(
+      crossprod(a, u_star)
+    )
+
+    se_star <- cr1s_se(e_star)
+
+    t_bootstrap[index] <- beta_star / se_star
+  }
+
+  stopifnot(
+    all(is.finite(c(t_observed, t_bootstrap)))
+  )
+
+  # Two-sided bootstrap p-value
+  p_bootstrap <- (
+    1 + sum(
+      abs(t_bootstrap) >= abs(t_observed) - 1e-12
+    )
+  ) / (B + 1)
+
+  return(p_bootstrap)
+}
+```
+
+## 4. Panel Local Projection Models
+
+```{r rq1_local_projections}
+rq1_models <- list()
+rq1_rows <- list()
+
+for (o in outcomes) {
+
+  for (h in horizons) {
+
+    outcome_var <- paste0("y_", o, "_h", h)
+    model_name <- paste0(o, "_h", h)
+
+    # Two-way fixed effects model
+    model <- lm(
+      reformulate(rhs, response = outcome_var),
+      data = data_rq1,
+      na.action = na.fail
+    )
+
+    stopifnot(
+      nobs(model) == N,
+      !anyNA(coef(model))
+    )
+
+    # CR2 covariance matrix
+    V_CR2 <- vcovCR(
+      model,
+      cluster = data_rq1$id,
+      type = "CR2"
+    )
+
+    # Satterthwaite-adjusted inference
+    ct <- as.data.frame(
+      coef_test(
+        model,
+        vcov = V_CR2,
+        test = "Satterthwaite",
+        coefs = target_term,
+        null_constants = 0
+      )
+    )
+
+    beta <- unname(
+      coef(model)[target_term]
+    )
+
+    se <- sqrt(
+      V_CR2[target_term, target_term]
+    )
+
+    df_satt <- ct$df_Satt[1]
+
+    p_cr2 <- 2 * pt(
+      -abs(beta / se),
+      df = df_satt
+    )
+
+    # Pointwise 95% confidence interval
+    critical <- qt(
+      1 - alpha / 2,
+      df = df_satt
+    )
+
+    # Bonferroni simultaneous confidence intervals
+    # Across three horizons within each outcome
+    critical_sim <- qt(
+      1 - alpha / (2 * length(horizons)),
+      df = df_satt
+    )
+
+    # Wild cluster bootstrap p-value
+    p_wcb <- wild_cluster_p(
+      data_rq1[[outcome_var]]
+    )
+
+    rq1_models[[model_name]] <- model
+
+    rq1_rows[[model_name]] <- tibble(
+      Outcome = o,
+      Horizon = h,
+      Observations = N,
+      Economies = G,
+      Contraction_onsets = n_events,
+      Estimate = beta,
+      SE_CR2 = se,
+      DF_Satterthwaite = df_satt,
+      CI_lower = beta - critical * se,
+      CI_upper = beta + critical * se,
+      P_CR2 = p_cr2,
+      P_WCB = p_wcb,
+      Sim_lower = beta - critical_sim * se,
+      Sim_upper = beta + critical_sim * se
+    )
+  }
+}
+
+rq1_results <- bind_rows(rq1_rows)
+
+# Verify the GHE-OOP coefficient difference
+beta_ghe <- rq1_results %>%
+  filter(Outcome == "ghe") %>%
+  pull(Estimate)
+
+beta_oop <- rq1_results %>%
+  filter(Outcome == "oop") %>%
+  pull(Estimate)
+
+beta_ratio <- rq1_results %>%
+  filter(Outcome == "ratio") %>%
+  pull(Estimate)
+
+stopifnot(
+  max(abs(beta_ratio - (beta_ghe - beta_oop))) < 1e-7
+)
+
+print(
+  rq1_results %>%
+    select(
+      Outcome,
+      Horizon,
+      Estimate,
+      SE_CR2,
+      DF_Satterthwaite,
+      CI_lower,
+      CI_upper,
+      P_CR2,
+      P_WCB
+    ),
+  n = Inf,
+  width = Inf
+)
+```
+
+## 5. Joint Tests Across Horizons
+
+```{r rq1_joint_tests}
+# Block-diagonal design matrix.
+# Each horizon has its own coefficients and fixed effects.
+X_names <- make.names(
+  colnames(X),
+  unique = TRUE
+)
+
+X_stack <- kronecker(
+  diag(length(horizons)),
+  X
+)
+
+colnames(X_stack) <- unlist(
+  lapply(
+    horizons,
+    function(h) paste0("h", h, "__", X_names)
+  ),
+  use.names = FALSE
+)
+
+stack_cluster <- rep(
+  data_rq1$id,
+  times = length(horizons)
+)
+
+joint_rows <- list()
+
+for (o in outcomes) {
+
+  # Stack the three outcome horizons
+  Y_matrix <- as.matrix(
+    data_rq1[
+      paste0("y_", o, "_h", horizons)
+    ]
+  )
+
+  stacked_data <- data.frame(
+    Y = as.vector(Y_matrix),
+    X_stack,
+    check.names = FALSE
+  )
+
+  stacked_model <- lm(
+    Y ~ 0 + .,
+    data = stacked_data,
+    na.action = na.fail
+  )
+
+  # Preserve cross-horizon covariance within economies
+  V_stack <- vcovCR(
+    stacked_model,
+    cluster = stack_cluster,
+    type = "CR2"
+  )
+
+  coefficient_names <- paste0(
+    "h",
+    horizons,
+    "__",
+    X_names[target_col]
+  )
+
+  index <- match(
+    coefficient_names,
+    names(coef(stacked_model))
+  )
+
+  stopifnot(
+    !anyNA(index),
+    stacked_model$rank == ncol(X_stack)
+  )
+
+  # Verify equivalence to separate-horizon regressions
+  separate_results <- rq1_results %>%
+    filter(Outcome == o) %>%
+    arrange(Horizon)
+
+  stopifnot(
+    max(
+      abs(
+        unname(coef(stacked_model)[index]) -
+          separate_results$Estimate
+      )
+    ) < 1e-6,
+    max(
+      abs(
+        sqrt(diag(V_stack)[index]) -
+          separate_results$SE_CR2
+      )
+    ) < 1e-5
+  )
+
+  # H0: beta_0 = beta_1 = beta_2 = 0
+  C_zero <- matrix(
+    0,
+    nrow = length(horizons),
+    ncol = length(coef(stacked_model))
+  )
+
+  C_zero[cbind(seq_along(horizons), index)] <- 1
+
+  # H0: beta_0 = beta_1 = beta_2
+  C_equal <- rbind(
+    C_zero[2, ] - C_zero[1, ],
+    C_zero[3, ] - C_zero[1, ]
+  )
+
+  constraints <- list(
+    "All horizons = 0" = C_zero,
+    "Equal across horizons" = C_equal
+  )
+
+  for (test_name in names(constraints)) {
+
+    C_test <- constraints[[test_name]]
+
+    wt <- as.data.frame(
+      Wald_test(
+        stacked_model,
+        constraints = C_test,
+        vcov = V_stack,
+        null_constant = rep(0, nrow(C_test)),
+        test = "HTZ"
+      )
+    )
+
+    joint_rows[[paste(o, test_name, sep = "_")]] <-
+      tibble(
+        Outcome = o,
+        Hypothesis = test_name,
+        F_statistic = wt$Fstat[1],
+        DF1 = wt$df_num[1],
+        DF2 = wt$df_denom[1],
+        P_HTZ = wt$p_val[1]
+      )
+  }
+}
+
+rq1_joint <- bind_rows(joint_rows)
+
+print(rq1_joint, n = Inf, width = Inf)
+```
+
+## 6. Table 2. Dynamic Health Expenditure Responses
+
+### 6.1 Prepare Publication Tables
+
+```{r rq1_table2_prepare}
+outcome_labels <- c(
+  ghe = "Government health expenditure",
+  oop = "Out-of-pocket expenditure",
+  ratio = "GHE/OOP log ratio"
+)
+
+format_p <- function(p) {
+  ifelse(
+    p < 0.001,
+    "<0.001",
+    sprintf("%.3f", p)
+  )
+}
+
+# Panel A: Horizon-specific estimates
+table2_a <- rq1_results %>%
+  transmute(
+    Outcome = unname(outcome_labels[Outcome]),
+    Horizon = Horizon,
+    Estimate = sprintf("%.2f", Estimate),
+    SE_CR2 = sprintf("%.2f", SE_CR2),
+    CI = sprintf(
+      "[%.2f, %.2f]",
+      CI_lower,
+      CI_upper
+    ),
+    P_CR2 = format_p(P_CR2),
+    P_WCB = format_p(P_WCB)
+  )
+
+# Panel B: Joint hypothesis tests
+table2_b <- rq1_joint %>%
+  transmute(
+    Outcome = unname(outcome_labels[Outcome]),
+    Hypothesis = Hypothesis,
+    F_statistic = sprintf("%.2f", F_statistic),
+    DF = sprintf(
+      "%d, %.2f",
+      as.integer(DF1),
+      DF2
+    ),
+    P_HTZ = format_p(P_HTZ)
+  )
+
+print(table2_a)
+print(table2_b)
+```
+
+### 6.2 Format and Export Table 2
+
+```{r rq1_table2_export}
+notes_a <- c(
+  sprintf(
+    paste(
+      "Common sample: %d economy-year observations",
+      "from %d economies, including %d contraction onsets."
+    ),
+    N, G, n_events
+  ),
+  paste(
+    "All models include economy and year fixed effects,",
+    "lagged GDP per capita growth, population ageing,",
+    "unemployment and urbanization."
+  ),
+  paste(
+    "Estimates are expressed in log points.",
+    "Confidence intervals and CR2 p-values use",
+    "economy-clustered CR2 standard errors",
+    "and Satterthwaite degrees of freedom."
+  ),
+  paste(
+    "WCB: restricted wild cluster bootstrap-t",
+    "with 9,999 Rademacher draws and CR1S studentization."
+  )
+)
+
+notes_b <- c(
+  paste(
+    "Joint Wald tests use CR2 covariance matrices",
+    "and the approximate Hotelling T-squared",
+    "(HTZ) small-sample correction."
+  ),
+  paste(
+    "The stacked regression design accounts for",
+    "covariance between horizon-specific coefficients.",
+    "Reported p-values are unadjusted across outcomes."
+  )
+)
+
+style_table <- function(ft, notes) {
+
+  ft %>%
+    add_footer_lines(values = notes) %>%
+    theme_booktabs() %>%
+    fontsize(size = 10, part = "all") %>%
+    fontsize(size = 8, part = "footer") %>%
+    align(align = "center", part = "all") %>%
+    align(j = "Outcome", align = "left", part = "body") %>%
+    align(align = "left", part = "footer") %>%
+    autofit() %>%
+    fit_to_width(max_width = 9.5)
+}
+
+ft2_a <- flextable(table2_a) %>%
+  set_header_labels(
+    Outcome = "Outcome",
+    Horizon = "h",
+    Estimate = "Estimate",
+    SE_CR2 = "CR2 SE",
+    CI = "95% CI",
+    P_CR2 = "p (CR2)",
+    P_WCB = "p (WCB)"
+  ) %>%
+  style_table(notes = notes_a)
+
+ft2_b <- flextable(table2_b) %>%
+  set_header_labels(
+    Outcome = "Outcome",
+    Hypothesis = "Null hypothesis",
+    F_statistic = "F statistic",
+    DF = "Degrees of freedom",
+    P_HTZ = "p-value"
+  ) %>%
+  style_table(notes = notes_b)
+
+page_layout <- officer::prop_section(
+  page_size = officer::page_size(
+    orient = "landscape",
+    width = 8.5,
+    height = 11
+  ),
+  page_margins = officer::page_mar(
+    top = 0.7,
+    bottom = 0.7,
+    left = 0.7,
+    right = 0.7
+  )
+)
+
+save_as_docx(
+  values = list(
+    "Table 2. Panel A. Horizon-specific responses" = ft2_a,
+    "Panel B. Joint tests across horizons" = ft2_b
+  ),
+  path = "outputs/tables/Table_2.docx",
+  pr_section = page_layout
+)
+
+# Export unrounded numerical results
+write.csv(
+  rq1_results,
+  "outputs/tables/Table_2_estimates.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  rq1_joint,
+  "outputs/tables/Table_2_joint_tests.csv",
+  row.names = FALSE
+)
+
+ft2_a
+ft2_b
+```
+
+## 7. Figure 2. Dynamic Responses of Health Expenditure
+
+```{r rq1_figure2, fig.width=10, fig.height=4.5}
+plot_data <- rq1_results %>%
+  mutate(
+    Spending = factor(
+      Outcome,
+      levels = c("ghe", "oop", "ratio"),
+      labels = c(
+        "A. GHE",
+        "B. OOP",
+        "C. GHE/OOP log ratio"
+      )
+    )
+  )
+
+spending_colors <- c(
+  "A. GHE" = "#0072B2",
+  "B. OOP" = "#D55E00",
+  "C. GHE/OOP log ratio" = "#009E73"
+)
+
+figure2 <- ggplot(
+  plot_data,
+  aes(
+    x = Horizon,
+    y = Estimate,
+    group = Spending
+  )
+) +
+
+  # Zero-response reference line
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "grey50",
+    linewidth = 0.5
+  ) +
+
+  # Simultaneous confidence intervals
+  geom_ribbon(
+    aes(
+      ymin = Sim_lower,
+      ymax = Sim_upper,
+      fill = Spending
+    ),
+    alpha = 0.16,
+    color = NA
+  ) +
+
+  # Estimated dynamic response
+  geom_line(
+    aes(color = Spending),
+    linewidth = 0.9
+  ) +
+
+  # Pointwise confidence intervals
+  geom_errorbar(
+    aes(
+      ymin = CI_lower,
+      ymax = CI_upper,
+      color = Spending
+    ),
+    width = 0.10,
+    linewidth = 0.65
+  ) +
+
+  geom_point(
+    aes(color = Spending),
+    size = 2.8
+  ) +
+
+  facet_wrap(
+    ~ Spending,
+    nrow = 1,
+    scales = "fixed"
+  ) +
+
+  scale_color_manual(
+    values = spending_colors
+  ) +
+
+  scale_fill_manual(
+    values = spending_colors
+  ) +
+
+  scale_x_continuous(
+    breaks = 0:2,
+    limits = c(-0.15, 2.15)
+  ) +
+
+  labs(
+    x = "Horizon since contraction onset (years)",
+    y = paste(
+      "Adjusted difference in cumulative",
+      "log change (log points)",
+      sep = "\n"
+    ),
+    caption = paste(
+      "Error bars: pointwise 95% CR2 confidence intervals.",
+      paste(
+        "Shaded regions: Bonferroni simultaneous 95%",
+        "confidence intervals across three horizons",
+        "within each outcome."
+      ),
+      sep = "\n"
+    )
+  ) +
+
+  theme_minimal(base_size = 12) +
+
+  theme(
+    legend.position = "none",
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank(),
+    panel.spacing = grid::unit(1.1, "lines"),
+    axis.title = element_text(size = 11),
+    plot.caption = element_text(
+      hjust = 0,
+      size = 9
+    ),
+    plot.background = element_rect(
+      fill = "white",
+      color = NA
+    )
+  )
+
+print(figure2)
+
+ggsave(
+  "outputs/figures/Figure_2.pdf",
+  plot = figure2,
+  width = 10,
+  height = 4.5,
+  units = "in",
+  device = "pdf",
+  bg = "white"
+)
+
+ggsave(
+  "outputs/figures/Figure_2.png",
+  plot = figure2,
+  width = 10,
+  height = 4.5,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+```

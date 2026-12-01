@@ -1,0 +1,39 @@
+"RQ","Specification","Outcome","Term","Moderator_lag","Method","Hypothesis","Observations","Economies","Contraction_onsets","Economies_with_onsets","Year_clusters","First_year","Last_year","F_statistic","DF1","DF2","P_HTZ"
+"RQ1","Main","ghe","contraction_onset",NA,"CR2-HTZ","All horizons = 0",326,19,48,17,21,2001,2021,0.299541607610036,3,10.4225151628855,0.825073242609504
+"RQ1","Main","ghe","contraction_onset",NA,"CR2-HTZ","Equal across horizons",326,19,48,17,21,2001,2021,0.364784700885649,2,11.4225151628855,0.702149785390093
+"RQ1","Main","oop","contraction_onset",NA,"CR2-HTZ","All horizons = 0",326,19,48,17,21,2001,2021,0.469407894429732,3,10.4225151628855,0.709957056297455
+"RQ1","Main","oop","contraction_onset",NA,"CR2-HTZ","Equal across horizons",326,19,48,17,21,2001,2021,0.348594706340647,2,11.4225151628855,0.712931301484118
+"RQ1","Main","ratio","contraction_onset",NA,"CR2-HTZ","All horizons = 0",326,19,48,17,21,2001,2021,0.129854858139673,3,10.4225151628855,0.940231478536571
+"RQ1","Main","ratio","contraction_onset",NA,"CR2-HTZ","Equal across horizons",326,19,48,17,21,2001,2021,0.211537874488063,2,11.4225151628855,0.812438996498209
+"RQ1","Pre_pandemic","ghe","contraction_onset",NA,"CR2-HTZ","All horizons = 0",272,19,29,15,17,2001,2017,1.80659791414747,3,11.732856517449,0.200720297528053
+"RQ1","Pre_pandemic","ghe","contraction_onset",NA,"CR2-HTZ","Equal across horizons",272,19,29,15,17,2001,2017,2.84388949283442,2,12.732856517449,0.0952708643614725
+"RQ1","Pre_pandemic","oop","contraction_onset",NA,"CR2-HTZ","All horizons = 0",272,19,29,15,17,2001,2017,0.330703387210036,3,11.732856517449,0.803352237425389
+"RQ1","Pre_pandemic","oop","contraction_onset",NA,"CR2-HTZ","Equal across horizons",272,19,29,15,17,2001,2017,0.520264864551199,2,12.732856517449,0.606471022834337
+"RQ1","Pre_pandemic","ratio","contraction_onset",NA,"CR2-HTZ","All horizons = 0",272,19,29,15,17,2001,2017,1.49376198030486,3,11.732856517449,0.267203305510183
+"RQ1","Pre_pandemic","ratio","contraction_onset",NA,"CR2-HTZ","Equal across horizons",272,19,29,15,17,2001,2017,2.26174595303531,2,12.732856517449,0.144372569626905
+"RQ1","Strict_onset","ghe","contraction_onset",NA,"CR2-HTZ","All horizons = 0",309,19,31,16,21,2001,2021,0.308624502513015,3,7.71405063783353,0.81874721575779
+"RQ1","Strict_onset","ghe","contraction_onset",NA,"CR2-HTZ","Equal across horizons",309,19,31,16,21,2001,2021,0.486161057965569,2,8.71405063783354,0.630715452424353
+"RQ1","Strict_onset","oop","contraction_onset",NA,"CR2-HTZ","All horizons = 0",309,19,31,16,21,2001,2021,0.756463325077303,3,7.71405063783353,0.550094723191713
+"RQ1","Strict_onset","oop","contraction_onset",NA,"CR2-HTZ","Equal across horizons",309,19,31,16,21,2001,2021,0.496260596386948,2,8.71405063783354,0.62501680125286
+"RQ1","Strict_onset","ratio","contraction_onset",NA,"CR2-HTZ","All horizons = 0",309,19,31,16,21,2001,2021,0.126578947867391,3,7.71405063783353,0.941602384487603
+"RQ1","Strict_onset","ratio","contraction_onset",NA,"CR2-HTZ","Equal across horizons",309,19,31,16,21,2001,2021,0.188807926631137,2,8.71405063783354,0.831244349948907
+"RQ2","Main","ghe","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",308,19,42,17,20,2002,2021,3.50651718507412,3,6.7585992589915,0.0802947970674313
+"RQ2","Main","ghe","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",308,19,42,17,20,2002,2021,5.77776388222967,2,7.7585992589915,0.0290697550121544
+"RQ2","Main","oop","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",308,19,42,17,20,2002,2021,1.28731242587346,3,6.7585992589915,0.35334052258011
+"RQ2","Main","oop","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",308,19,42,17,20,2002,2021,0.886598922153518,2,7.7585992589915,0.450011600064287
+"RQ2","Pre_pandemic","ghe","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",254,19,23,14,16,2002,2017,0.683448077579546,3,5.91174842529558,0.594311829789401
+"RQ2","Pre_pandemic","ghe","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",254,19,23,14,16,2002,2017,1.15212456612255,2,6.91174842529559,0.369975709758139
+"RQ2","Pre_pandemic","oop","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",254,19,23,14,16,2002,2017,1.79742745547636,3,5.91174842529558,0.248997845409023
+"RQ2","Pre_pandemic","oop","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",254,19,23,14,16,2002,2017,1.07663762316588,2,6.91174842529559,0.391709053419323
+"RQ2","Strict_onset","ghe","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",294,19,28,16,20,2002,2021,2.95470959339119,3,5.62272182537149,0.125713494539384
+"RQ2","Strict_onset","ghe","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",294,19,28,16,20,2002,2021,4.99014823777029,2,6.6227218253715,0.0476725658313454
+"RQ2","Strict_onset","oop","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",294,19,28,16,20,2002,2021,1.37106372182924,3,5.62272182537149,0.343426672078919
+"RQ2","Strict_onset","oop","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",294,19,28,16,20,2002,2021,0.590879461516819,2,6.6227218253715,0.580597460524915
+"RQ2","Matched_t2","ghe","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",296,19,41,17,19,2003,2021,4.08014668727439,3,6.7903546282363,0.0591049784789486
+"RQ2","Matched_t2","ghe","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",296,19,41,17,19,2003,2021,6.30379553176359,2,7.7903546282363,0.0235343458059466
+"RQ2","Matched_t2","oop","contraction_onset:public_c10",2,"CR2-HTZ","All horizons = 0",296,19,41,17,19,2003,2021,1.61781891372446,3,6.7903546282363,0.272000877212538
+"RQ2","Matched_t2","oop","contraction_onset:public_c10",2,"CR2-HTZ","Equal across horizons",296,19,41,17,19,2003,2021,0.740087904312652,2,7.7903546282363,0.507843211751101
+"RQ2","Alternative_t3","ghe","contraction_onset:public_c10",3,"CR2-HTZ","All horizons = 0",296,19,41,17,19,2003,2021,4.92603240483444,3,7.34481735986314,0.0355695380376863
+"RQ2","Alternative_t3","ghe","contraction_onset:public_c10",3,"CR2-HTZ","Equal across horizons",296,19,41,17,19,2003,2021,6.88231538045821,2,8.34481735986314,0.0171553306839867
+"RQ2","Alternative_t3","oop","contraction_onset:public_c10",3,"CR2-HTZ","All horizons = 0",296,19,41,17,19,2003,2021,1.08942590834063,3,7.34481735986314,0.411738687849464
+"RQ2","Alternative_t3","oop","contraction_onset:public_c10",3,"CR2-HTZ","Equal across horizons",296,19,41,17,19,2003,2021,0.386852963165016,2,8.34481735986314,0.690764865566486

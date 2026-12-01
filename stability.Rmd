@@ -1,0 +1,1587 @@
+---
+title: "stability"
+output: html_document
+---
+
+# Robustness and Sensitivity Analyses
+
+## 1. Packages and Analysis Settings
+
+```{r stability_setup, message=FALSE}
+packages <- c(
+  "dplyr",
+  "tidyr",
+  "ggplot2",
+  "clubSandwich",
+  "sandwich",
+  "flextable",
+  "officer"
+)
+
+missing_packages <- setdiff(
+  packages,
+  rownames(installed.packages())
+)
+
+if (length(missing_packages) > 0) {
+  install.packages(
+    missing_packages,
+    repos = "https://cloud.r-project.org"
+  )
+}
+
+invisible(
+  lapply(packages, library, character.only = TRUE)
+)
+
+dir.create("outputs/tables", recursive = TRUE, showWarnings = FALSE)
+dir.create("outputs/figures", recursive = TRUE, showWarnings = FALSE)
+
+alpha <- 0.05
+horizons <- 0:2
+public_center <- 60
+strict_threshold <- -1
+pre_covid_last_year <- 2017
+dk_lag <- 2
+
+controls <- c(
+  "gdp_growth_l1",
+  "aging_l1",
+  "unemployment_l1",
+  "urbanization_l1"
+)
+
+pre_controls <- paste0(controls, "_pre")
+
+term_onset <- "contraction_onset"
+term_public <- "public_c10"
+term_interaction <- "contraction_onset:public_c10"
+
+get_outcomes <- function(rq) {
+  if (rq == "RQ1") {
+    c("ghe", "oop", "ratio")
+  } else {
+    c("ghe", "oop")
+  }
+}
+
+get_target <- function(rq) {
+  if (rq == "RQ1") {
+    term_onset
+  } else {
+    term_interaction
+  }
+}
+
+get_rhs <- function(rq, control_vars = controls) {
+
+  key_terms <- if (rq == "RQ1") {
+    term_onset
+  } else {
+    c(term_onset, term_public, term_interaction)
+  }
+
+  c(
+    key_terms,
+    control_vars,
+    "factor(id)",
+    "factor(year)"
+  )
+}
+```
+
+## 2. Prepare Analytical Samples
+
+### 2.1 Load Data and Construct Alternative Variables
+
+```{r stability_data}
+analysis_data <- readRDS("analysis_data.rds")
+
+outcome_vars <- unlist(
+  lapply(
+    c("ghe", "oop", "ratio"),
+    function(o) paste0("y_", o, "_h", horizons)
+  ),
+  use.names = FALSE
+)
+
+required_vars <- c(
+  "id", "country", "year",
+  "GDP.PC.G", "GHE.CHE.P",
+  "ln_ghe", "ln_oop",
+  "contraction_onset",
+  "public_share_l2",
+  "rq1_h2", "rq2_h2",
+  controls,
+  outcome_vars
+)
+
+missing_vars <- setdiff(
+  required_vars,
+  names(analysis_data)
+)
+
+if (length(missing_vars) > 0) {
+  stop(
+    "Missing variables: ",
+    paste(missing_vars, collapse = ", ")
+  )
+}
+
+stopifnot(
+  anyDuplicated(analysis_data[c("id", "year")]) == 0L,
+  !anyNA(analysis_data$id),
+  is.numeric(analysis_data$year),
+  all(is.finite(analysis_data$year))
+)
+
+if (is.logical(analysis_data$contraction_onset)) {
+  analysis_data$contraction_onset <-
+    as.integer(analysis_data$contraction_onset)
+}
+
+# Construct calendar-year lags before restricting the sample
+calendar_lag <- function(x, year, k) {
+
+  lag_x <- dplyr::lag(x, n = k)
+  lag_year <- dplyr::lag(year, n = k)
+
+  ifelse(
+    !is.na(lag_year) & year - lag_year == k,
+    lag_x,
+    NA_real_
+  )
+}
+
+data_full <- analysis_data %>%
+  arrange(id, year) %>%
+  group_by(id) %>%
+  mutate(
+
+    # Verify the original public financing moderator
+    public_share_l2_check = calendar_lag(
+      GHE.CHE.P, year, 2L
+    ),
+
+    # Alternative moderator at t-3
+    public_share_l3 = calendar_lag(
+      GHE.CHE.P, year, 3L
+    ),
+
+    # Placebo outcome: cumulative change from t-2 to t-1
+    placebo_ghe = 100 * (
+      calendar_lag(ln_ghe, year, 1L) -
+      calendar_lag(ln_ghe, year, 2L)
+    ),
+
+    placebo_oop = 100 * (
+      calendar_lag(ln_oop, year, 1L) -
+      calendar_lag(ln_oop, year, 2L)
+    ),
+
+    # Placebo controls measured at t-2
+    gdp_growth_l1_pre = calendar_lag(
+      gdp_growth_l1, year, 1L
+    ),
+
+    aging_l1_pre = calendar_lag(
+      aging_l1, year, 1L
+    ),
+
+    unemployment_l1_pre = calendar_lag(
+      unemployment_l1, year, 1L
+    ),
+
+    urbanization_l1_pre = calendar_lag(
+      urbanization_l1, year, 1L
+    )
+
+  ) %>%
+  ungroup() %>%
+  as.data.frame()
+```
+
+### 2.2 Reconstruct the Main Analytical Samples
+
+```{r stability_main_samples}
+data_rq1 <- data_full %>%
+  filter(rq1_h2 == TRUE) %>%
+  arrange(id, year)
+
+data_rq2 <- data_full %>%
+  filter(rq2_h2 == TRUE) %>%
+  arrange(id, year)
+
+# Verify public financing construction
+stopifnot(
+  max(
+    abs(
+      data_rq2$public_share_l2 -
+        data_rq2$public_share_l2_check
+    )
+  ) < 1e-8
+)
+
+public_c10_check <- (
+  data_rq2$public_share_l2 - public_center
+) / 10
+
+if ("public_c10" %in% names(data_rq2)) {
+  stopifnot(
+    all(
+      abs(data_rq2$public_c10 - public_c10_check) < 1e-8
+    )
+  )
+}
+
+data_rq2$public_c10 <- public_c10_check
+
+# Verify the original risk-set definition
+check_risk_set <- function(d) {
+
+  stopifnot(
+    all(d$contraction_onset %in% c(0, 1)),
+    all(d$gdp_growth_l1 >= 0),
+    all(
+      d$contraction_onset ==
+        as.integer(d$GDP.PC.G < 0)
+    )
+  )
+}
+
+check_risk_set(data_rq1)
+check_risk_set(data_rq2)
+
+stopifnot(
+  nrow(data_rq1) == 326,
+  n_distinct(data_rq1$id) == 19,
+  sum(data_rq1$contraction_onset) == 48,
+  nrow(data_rq2) == 308,
+  n_distinct(data_rq2$id) == 19,
+  sum(data_rq2$contraction_onset) == 42
+)
+
+sample_info <- function(d) {
+
+  tibble(
+    Observations = nrow(d),
+    Economies = n_distinct(d$id),
+    Contraction_onsets = sum(d$contraction_onset),
+    Economies_with_onsets = n_distinct(
+      d$id[d$contraction_onset == 1]
+    ),
+    Year_clusters = n_distinct(d$year),
+    First_year = min(d$year),
+    Last_year = max(d$year)
+  )
+}
+```
+
+### 2.3 Define Sensitivity Samples
+
+```{r stability_sensitivity_samples}
+# A. Complete pre-pandemic outcome windows
+rq1_pre <- data_rq1 %>%
+  filter(year <= pre_covid_last_year)
+
+rq2_pre <- data_rq2 %>%
+  filter(year <= pre_covid_last_year)
+
+# B. Stricter contraction definition
+# Mild negative-growth observations are excluded,
+# not reclassified as non-contraction observations.
+
+rq1_strict <- data_rq1 %>%
+  filter(
+    contraction_onset == 0 |
+      GDP.PC.G < strict_threshold
+  )
+
+rq2_strict <- data_rq2 %>%
+  filter(
+    contraction_onset == 0 |
+      GDP.PC.G < strict_threshold
+  )
+
+# C. Matched sample for alternative moderator
+rq2_matched_t2 <- data_rq2 %>%
+  filter(is.finite(public_share_l3))
+
+stopifnot(
+  all(rq2_matched_t2$public_share_l3 >= 0),
+  all(rq2_matched_t2$public_share_l3 <= 100)
+)
+
+rq2_alternative_t3 <- rq2_matched_t2 %>%
+  mutate(
+    public_c10 = (
+      public_share_l3 - public_center
+    ) / 10
+  )
+
+stopifnot(
+  identical(
+    rq2_matched_t2[c("id", "year")],
+    rq2_alternative_t3[c("id", "year")]
+  )
+)
+
+# D. Placebo sample
+placebo_vars <- c(
+  "placebo_ghe",
+  "placebo_oop",
+  "public_c10",
+  pre_controls
+)
+
+data_placebo <- rq2_alternative_t3[
+  complete.cases(
+    rq2_alternative_t3[placebo_vars]
+  ),
+]
+
+# Organize model specifications
+specifications <- list(
+
+  RQ1 = list(
+    Main = data_rq1,
+    Pre_pandemic = rq1_pre,
+    Strict_onset = rq1_strict
+  ),
+
+  RQ2 = list(
+    Main = data_rq2,
+    Pre_pandemic = rq2_pre,
+    Strict_onset = rq2_strict,
+    Matched_t2 = rq2_matched_t2,
+    Alternative_t3 = rq2_alternative_t3
+  )
+)
+
+# Display sample sizes
+sample_rows <- list()
+
+for (rq in names(specifications)) {
+
+  for (sp in names(specifications[[rq]])) {
+
+    sample_rows[[paste(rq, sp, sep = "_")]] <-
+      bind_cols(
+        tibble(RQ = rq, Specification = sp),
+        sample_info(specifications[[rq]][[sp]])
+      )
+  }
+}
+
+sample_rows[["RQ2_placebo"]] <- bind_cols(
+  tibble(RQ = "RQ2", Specification = "Placebo"),
+  sample_info(data_placebo)
+)
+
+sample_overview <- bind_rows(sample_rows)
+
+print(
+  sample_overview,
+  n = Inf,
+  width = Inf
+)
+```
+
+## 3. Model Estimation and Inference Functions
+
+### 3.1 Fixed Effects Model
+
+```{r stability_model_function}
+fit_model <- function(
+    d,
+    rq,
+    outcome_var,
+    control_vars = controls
+) {
+
+  model <- lm(
+    reformulate(
+      get_rhs(rq, control_vars),
+      response = outcome_var
+    ),
+    data = d,
+    na.action = na.fail
+  )
+
+  stopifnot(
+    nobs(model) == nrow(d),
+    !anyNA(coef(model)),
+    model$rank == length(coef(model))
+  )
+
+  return(model)
+}
+```
+
+### 3.2 Alternative Covariance Estimators
+
+```{r stability_inference_function}
+extract_result <- function(
+    model,
+    d,
+    term,
+    method = "CR2",
+    family_size = 3L
+) {
+
+  G <- n_distinct(d$id)
+  T_count <- n_distinct(d$year)
+
+  full_indefinite <- NA
+
+  if (method == "CR2") {
+
+    # Main inference method
+    V <- clubSandwich::vcovCR(
+      model,
+      cluster = d$id,
+      type = "CR2"
+    )
+
+    ct <- as.data.frame(
+      clubSandwich::coef_test(
+        model,
+        vcov = V,
+        test = "Satterthwaite",
+        coefs = term,
+        null_constants = 0
+      )
+    )
+
+    df <- ct$df_Satt[1]
+    df_method <- "Satterthwaite"
+
+  } else if (method == "TwoWay") {
+
+    # Two-way clustering by economy and anchor year
+    V <- sandwich::vcovCL(
+      model,
+      cluster = data.frame(
+        economy = d$id,
+        year = d$year
+      ),
+      type = "HC1",
+      cadjust = TRUE,
+      multi0 = FALSE,
+      fix = FALSE
+    )
+
+    # Approximate conservative reference distribution
+    df <- min(G, T_count) - 1
+    df_method <- "Minimum cluster count minus 1"
+
+    # Record non-positive-semidefinite covariance matrices
+    eigenvalues <- eigen(
+      (V + t(V)) / 2,
+      symmetric = TRUE,
+      only.values = TRUE
+    )$values
+
+    tolerance <- 1e-8 * max(
+      1, max(abs(eigenvalues))
+    )
+
+    full_indefinite <- any(
+      eigenvalues < -tolerance
+    )
+
+  } else if (method == "DK") {
+
+    # Data must contain consecutive anchor years
+    observed_years <- sort(unique(d$year))
+
+    stopifnot(
+      length(observed_years) > dk_lag,
+      all(diff(observed_years) == 1)
+    )
+
+    # Driscoll-Kraay covariance estimator
+    V <- sandwich::vcovPL(
+      model,
+      cluster = d$id,
+      order.by = d$year,
+      kernel = "Bartlett",
+      lag = dk_lag,
+      adjust = TRUE,
+      aggregate = TRUE,
+      fix = FALSE
+    )
+
+    df <- T_count - 1
+    df_method <- "Number of years minus 1"
+
+  } else {
+
+    stop("Unknown inference method.")
+  }
+
+  beta <- unname(coef(model)[term])
+  variance <- unname(V[term, term])
+
+  # Do not silently repair invalid target variances
+  valid_variance <- (
+    is.finite(variance) &&
+      variance > 0 &&
+      is.finite(df) &&
+      df > 0
+  )
+
+  if (valid_variance) {
+
+    se <- sqrt(variance)
+
+    critical <- qt(
+      1 - alpha / 2,
+      df = df
+    )
+
+    critical_sim <- qt(
+      1 - alpha / (2 * family_size),
+      df = df
+    )
+
+    ci_lower <- beta - critical * se
+    ci_upper <- beta + critical * se
+
+    sim_lower <- beta - critical_sim * se
+    sim_upper <- beta + critical_sim * se
+
+    p_value <- 2 * pt(
+      -abs(beta / se),
+      df = df
+    )
+
+    status <- if (isTRUE(full_indefinite)) {
+      "Positive target variance; full matrix indefinite"
+    } else {
+      "OK"
+    }
+
+  } else {
+
+    se <- NA_real_
+    ci_lower <- NA_real_
+    ci_upper <- NA_real_
+    sim_lower <- NA_real_
+    sim_upper <- NA_real_
+    p_value <- NA_real_
+
+    status <- "Not estimable: invalid target variance or df"
+
+    warning(
+      paste(method, term, status),
+      call. = FALSE
+    )
+  }
+
+  tibble(
+    Estimate = beta,
+    SE = se,
+    DF = df,
+    DF_method = df_method,
+    CI_lower = ci_lower,
+    CI_upper = ci_upper,
+    P_value = p_value,
+    Sim_lower = sim_lower,
+    Sim_upper = sim_upper,
+    Full_matrix_indefinite = full_indefinite,
+    Inference_status = status
+  )
+}
+```
+
+### 3.3 Joint Hypothesis Tests Across Horizons
+
+```{r stability_joint_function}
+joint_tests <- function(
+    d,
+    rq,
+    sp,
+    outcome,
+    horizon_results,
+    moderator_lag
+) {
+
+  # Common design matrix for all three horizons
+  X <- model.matrix(
+    reformulate(get_rhs(rq)),
+    data = d
+  )
+
+  X_names <- make.names(
+    colnames(X),
+    unique = TRUE
+  )
+
+  target <- get_target(rq)
+
+  target_col <- match(
+    target,
+    colnames(X)
+  )
+
+  stopifnot(!is.na(target_col))
+
+  # Stack horizon-specific regressions
+  X_stack <- kronecker(
+    diag(length(horizons)),
+    X
+  )
+
+  colnames(X_stack) <- unlist(
+    lapply(
+      horizons,
+      function(h) paste0("h", h, "__", X_names)
+    ),
+    use.names = FALSE
+  )
+
+  Y_matrix <- as.matrix(
+    d[paste0("y_", outcome, "_h", horizons)]
+  )
+
+  stacked_data <- data.frame(
+    Y = as.vector(Y_matrix),
+    X_stack,
+    check.names = FALSE
+  )
+
+  stacked_model <- lm(
+    Y ~ 0 + .,
+    data = stacked_data,
+    na.action = na.fail
+  )
+
+  V_stack <- clubSandwich::vcovCR(
+    stacked_model,
+    cluster = rep(
+      d$id,
+      times = length(horizons)
+    ),
+    type = "CR2"
+  )
+
+  coefficient_names <- paste0(
+    "h",
+    horizons,
+    "__",
+    X_names[target_col]
+  )
+
+  index <- match(
+    coefficient_names,
+    names(coef(stacked_model))
+  )
+
+  stopifnot(
+    !anyNA(index),
+    stacked_model$rank == ncol(X_stack)
+  )
+
+  # Check equivalence to separate-horizon models
+  reference <- horizon_results %>%
+    filter(Method == "CR2") %>%
+    arrange(Horizon)
+
+  stopifnot(
+    nrow(reference) == length(horizons),
+    max(
+      abs(
+        unname(coef(stacked_model)[index]) -
+          reference$Estimate
+      )
+    ) < 1e-6,
+    max(
+      abs(
+        sqrt(diag(V_stack)[index]) -
+          reference$SE
+      )
+    ) < 1e-5
+  )
+
+  # H0: all three coefficients equal zero
+  C_zero <- matrix(
+    0,
+    nrow = length(horizons),
+    ncol = length(coef(stacked_model))
+  )
+
+  C_zero[cbind(seq_along(horizons), index)] <- 1
+
+  # H0: all three coefficients are equal
+  C_equal <- rbind(
+    C_zero[2, ] - C_zero[1, ],
+    C_zero[3, ] - C_zero[1, ]
+  )
+
+  constraints <- list(
+    "All horizons = 0" = C_zero,
+    "Equal across horizons" = C_equal
+  )
+
+  result <- list()
+
+  for (test_name in names(constraints)) {
+
+    C_test <- constraints[[test_name]]
+
+    wt <- as.data.frame(
+      clubSandwich::Wald_test(
+        stacked_model,
+        constraints = C_test,
+        vcov = V_stack,
+        null_constant = rep(0, nrow(C_test)),
+        test = "HTZ"
+      )
+    )
+
+    result[[test_name]] <- bind_cols(
+
+      tibble(
+        RQ = rq,
+        Specification = sp,
+        Outcome = outcome,
+        Term = target,
+        Moderator_lag = moderator_lag,
+        Method = "CR2-HTZ",
+        Hypothesis = test_name
+      ),
+
+      sample_info(d),
+
+      tibble(
+        F_statistic = wt$Fstat[1],
+        DF1 = wt$df_num[1],
+        DF2 = wt$df_denom[1],
+        P_HTZ = wt$p_val[1]
+      )
+    )
+  }
+
+  bind_rows(result)
+}
+```
+
+## 4. Main Robustness and Sensitivity Analyses
+
+```{r stability_main_models}
+result_rows <- list()
+joint_rows <- list()
+
+for (rq in names(specifications)) {
+
+  outcomes <- get_outcomes(rq)
+  target <- get_target(rq)
+
+  for (sp in names(specifications[[rq]])) {
+
+    d <- specifications[[rq]][[sp]]
+
+    moderator_lag <- if (rq == "RQ1") {
+      NA_integer_
+    } else if (sp == "Alternative_t3") {
+      3L
+    } else {
+      2L
+    }
+
+    # Alternative inference is applied to the main models
+    # Other specifications retain the primary CR2 method
+    methods <- if (sp == "Main") {
+      c("CR2", "TwoWay", "DK")
+    } else {
+      "CR2"
+    }
+
+    cat("Estimating", rq, sp, "\n")
+
+    for (o in outcomes) {
+
+      horizon_rows <- list()
+
+      for (h in horizons) {
+
+        outcome_var <- paste0("y_", o, "_h", h)
+
+        model <- fit_model(
+          d = d,
+          rq = rq,
+          outcome_var = outcome_var
+        )
+
+        for (method in methods) {
+
+          result <- bind_cols(
+
+            tibble(
+              RQ = rq,
+              Specification = sp,
+              Method = method,
+              Outcome = o,
+              Horizon = h,
+              Term = target,
+              Moderator_lag = moderator_lag
+            ),
+
+            sample_info(d),
+
+            extract_result(
+              model = model,
+              d = d,
+              term = target,
+              method = method,
+              family_size = length(horizons)
+            )
+          )
+
+          key <- paste(
+            rq, sp, o, h, method,
+            sep = "_"
+          )
+
+          result_rows[[key]] <- result
+
+          horizon_rows[[paste(h, method, sep = "_")]] <-
+            result
+        }
+      }
+
+      # Joint tests use CR2 inference
+      # and preserve cross-horizon covariance
+      joint_rows[[paste(rq, sp, o, sep = "_")]] <-
+        joint_tests(
+          d = d,
+          rq = rq,
+          sp = sp,
+          outcome = o,
+          horizon_results = bind_rows(horizon_rows),
+          moderator_lag = moderator_lag
+        )
+    }
+  }
+}
+
+stability_results <- bind_rows(result_rows)
+stability_joint <- bind_rows(joint_rows)
+
+# Display the principal two-year results
+h2_results <- stability_results %>%
+  filter(Horizon == 2) %>%
+  select(
+    RQ,
+    Specification,
+    Method,
+    Outcome,
+    Observations,
+    Contraction_onsets,
+    Estimate,
+    SE,
+    DF,
+    CI_lower,
+    CI_upper,
+    P_value
+  )
+
+print(
+  h2_results,
+  n = Inf,
+  width = Inf
+)
+
+# Display joint hypothesis tests
+print(
+  stability_joint,
+  n = Inf,
+  width = Inf
+)
+```
+
+## 5. RQ2 Lead Placebo Test
+
+```{r stability_placebo}
+placebo_rows <- list()
+
+for (o in c("ghe", "oop")) {
+
+  outcome_var <- paste0("placebo_", o)
+
+  # Outcome: t-2 to t-1
+  # Public financing: t-3
+  # Controls: t-2
+  # Contraction indicator: t
+
+  placebo_model <- fit_model(
+    d = data_placebo,
+    rq = "RQ2",
+    outcome_var = outcome_var,
+    control_vars = pre_controls
+  )
+
+  placebo_rows[[o]] <- bind_cols(
+
+    tibble(
+      RQ = "RQ2",
+      Specification = "Lead_placebo",
+      Method = "CR2",
+      Outcome = o,
+      Outcome_window = "t-2 to t-1",
+      Moderator_lag = 3L,
+      Covariate_lag = 2L,
+      Term = term_interaction
+    ),
+
+    sample_info(data_placebo),
+
+    extract_result(
+      model = placebo_model,
+      d = data_placebo,
+      term = term_interaction,
+      method = "CR2",
+      family_size = 1L
+    )
+  )
+}
+
+placebo_results <- bind_rows(
+  placebo_rows
+) %>%
+  mutate(
+    P_Holm = p.adjust(
+      P_value,
+      method = "holm"
+    )
+  )
+
+print(
+  placebo_results,
+  n = Inf,
+  width = Inf
+)
+```
+
+## 6. Leave-One-Economy-Out Analysis
+
+```{r stability_leave_one_out}
+economy_ids <- sort(
+  unique(as.character(data_rq2$id))
+)
+
+loo_rows <- list()
+
+for (omit_id in economy_ids) {
+
+  omitted_country <- unique(
+    as.character(
+      data_rq2$country[
+        as.character(data_rq2$id) == omit_id
+      ]
+    )
+  )
+
+  stopifnot(length(omitted_country) == 1L)
+
+  # Improve economy labels for publication
+  omitted_country <- gsub(
+    "([a-z])([A-Z])",
+    "\\1 \\2",
+    omitted_country
+  )
+
+  # Exclude exactly one economy
+  d <- data_rq2 %>%
+    filter(as.character(id) != omit_id)
+
+  stopifnot(
+    n_distinct(d$id) == 18
+  )
+
+  # Focus on the two-year interaction coefficients
+  for (o in c("ghe", "oop")) {
+
+    model <- fit_model(
+      d = d,
+      rq = "RQ2",
+      outcome_var = paste0("y_", o, "_h2")
+    )
+
+    loo_rows[[paste(omit_id, o, sep = "_")]] <-
+      bind_cols(
+
+        tibble(
+          RQ = "RQ2",
+          Outcome = o,
+          Horizon = 2L,
+          Term = term_interaction,
+          Moderator_lag = 2L,
+          Method = "CR2",
+          Omitted_id = omit_id,
+          Omitted_economy = omitted_country
+        ),
+
+        sample_info(d),
+
+        extract_result(
+          model = model,
+          d = d,
+          term = term_interaction,
+          method = "CR2",
+          family_size = 1L
+        )
+      )
+  }
+}
+
+loo_results <- bind_rows(loo_rows)
+
+# Full-sample estimates for comparison
+full_reference <- stability_results %>%
+  filter(
+    RQ == "RQ2",
+    Specification == "Main",
+    Method == "CR2",
+    Horizon == 2
+  ) %>%
+  transmute(
+    Outcome = Outcome,
+    Full_estimate = Estimate,
+    Full_CI_lower = CI_lower,
+    Full_CI_upper = CI_upper
+  )
+
+loo_results <- loo_results %>%
+  left_join(
+    full_reference,
+    by = "Outcome"
+  ) %>%
+  mutate(
+    Change_from_full = Estimate - Full_estimate
+  )
+
+# Summarize coefficient stability
+loo_summary <- loo_results %>%
+  group_by(Outcome) %>%
+  summarise(
+    Full_estimate = first(Full_estimate),
+    Minimum_estimate = min(Estimate),
+    Maximum_estimate = max(Estimate),
+    Maximum_absolute_change = max(
+      abs(Change_from_full)
+    ),
+    Positive_estimates = sum(Estimate > 0),
+    Negative_estimates = sum(Estimate < 0),
+    Significant_estimates = sum(
+      P_value < 0.05,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+print(loo_summary)
+```
+
+## 7. Table 4. Robustness and Sensitivity Analyses
+
+### 7.1 Prepare Publication Tables
+
+```{r stability_table4_prepare}
+outcome_labels <- c(
+  ghe = "GHE",
+  oop = "OOP",
+  ratio = "Ratio"
+)
+
+format_p <- function(p) {
+  ifelse(
+    !is.finite(p),
+    "NE",
+    ifelse(
+      p < 0.001,
+      "<0.001",
+      sprintf("%.3f", p)
+    )
+  )
+}
+
+format_estimate <- function(estimate, lower, upper) {
+
+  ifelse(
+    is.finite(lower) & is.finite(upper),
+    sprintf(
+      "%.2f\n[%.2f, %.2f]",
+      estimate, lower, upper
+    ),
+    sprintf("%.2f\n[NE]", estimate)
+  )
+}
+
+# Define publication order and labels
+specification_key <- tibble(
+
+  Specification = c(
+    "Main",
+    "Pre_pandemic",
+    "Strict_onset",
+    "Matched_t2",
+    "Alternative_t3",
+    "Main",
+    "Main"
+  ),
+
+  Method = c(
+    "CR2",
+    "CR2",
+    "CR2",
+    "CR2",
+    "CR2",
+    "TwoWay",
+    "DK"
+  ),
+
+  Label = c(
+    "Main (CR2)",
+    "Pre-pandemic (CR2)",
+    "Strict onset (CR2)",
+    "Matched sample, t-2 (CR2)",
+    "Matched sample, t-3 (CR2)",
+    "Main, two-way HC1",
+    "Main, Driscoll-Kraay (2)"
+  ),
+
+  Row_order = 1:7
+)
+
+# Create a compact h=2 publication table
+make_panel <- function(rq_name) {
+
+  stability_results %>%
+    filter(
+      RQ == rq_name,
+      Horizon == 2
+    ) %>%
+
+    inner_join(
+      specification_key,
+      by = c("Specification", "Method")
+    ) %>%
+
+    transmute(
+      Row_order = Row_order,
+      Specification = Label,
+      Sample = sprintf(
+        "%d / %d",
+        as.integer(Observations),
+        as.integer(Contraction_onsets)
+      ),
+      Outcome_label = unname(
+        outcome_labels[Outcome]
+      ),
+      Cell = format_estimate(
+        Estimate,
+        CI_lower,
+        CI_upper
+      )
+    ) %>%
+
+    pivot_wider(
+      names_from = Outcome_label,
+      values_from = Cell
+    ) %>%
+
+    arrange(Row_order) %>%
+    select(-Row_order)
+}
+
+# Panel A: RQ1 contraction coefficients
+table4_a <- make_panel("RQ1") %>%
+  select(
+    Specification,
+    Sample,
+    GHE,
+    OOP,
+    Ratio
+  )
+
+# Panel B: RQ2 interaction coefficients
+table4_b <- make_panel("RQ2") %>%
+  select(
+    Specification,
+    Sample,
+    GHE,
+    OOP
+  )
+
+# Panel C: RQ2 pre-onset placebo
+table4_c <- placebo_results %>%
+  transmute(
+    Outcome = unname(outcome_labels[Outcome]),
+    Sample = sprintf(
+      "%d / %d",
+      as.integer(Observations),
+      as.integer(Contraction_onsets)
+    ),
+    Interaction = format_estimate(
+      Estimate,
+      CI_lower,
+      CI_upper
+    ),
+    P_CR2 = format_p(P_value),
+    P_Holm = format_p(P_Holm)
+  )
+
+print(table4_a)
+print(table4_b)
+print(table4_c)
+```
+
+### 7.2 Format and Export Table 4
+
+```{r stability_table4_export}
+notes_a <- c(
+
+  paste(
+    "Entries are h = 2 contraction coefficients",
+    "and pointwise 95% confidence intervals.",
+    "All estimates are in log points."
+  ),
+
+  paste(
+    "N / onsets denotes economy-year observations",
+    "and contraction onsets."
+  ),
+
+  paste(
+    "Pre-pandemic analysis restricts anchor years",
+    "to 2017 or earlier.",
+    "Strict onset excludes mild negative growth",
+    "and retains contractions below -1%."
+  ),
+
+  paste(
+    "Two-way HC1 clusters by economy and anchor year,",
+    "using the smaller cluster count minus one",
+    "as reference degrees of freedom."
+  ),
+
+  paste(
+    "Driscoll-Kraay uses a Bartlett kernel",
+    "with two annual lags and a t reference",
+    "distribution with years minus one degrees of freedom.",
+    "Alternative inference is approximate."
+  ),
+
+  paste(
+    "NE denotes a non-estimable confidence interval.",
+    "Full horizon-specific estimates and CR2 joint tests",
+    "are provided in the accompanying CSV files."
+  )
+)
+
+notes_b <- c(
+
+  paste(
+    "Entries are h = 2 interaction coefficients",
+    "per 10-percentage-point higher public financing",
+    "and pointwise 95% confidence intervals."
+  ),
+
+  paste(
+    "The main moderator is public financing at t-2.",
+    "The matched specifications use identical observations",
+    "to compare moderators at t-2 and t-3."
+  ),
+
+  paste(
+    "All models retain economy and year fixed effects",
+    "and the original covariates.",
+    "Inference methods are defined in Panel A."
+  )
+)
+
+notes_c <- c(
+
+  paste(
+    "Placebo outcomes measure spending changes",
+    "from t-2 to t-1.",
+    "Public financing is measured at t-3",
+    "and covariates at t-2."
+  ),
+
+  paste(
+    "The interaction tests whether the future",
+    "contraction onset is associated with heterogeneous",
+    "pre-onset spending changes."
+  ),
+
+  paste(
+    "Holm-adjusted p-values account for",
+    "the two placebo outcomes."
+  )
+)
+
+style_table <- function(ft, notes) {
+
+  ft %>%
+    add_footer_lines(values = notes) %>%
+    theme_booktabs() %>%
+    fontsize(size = 10, part = "all") %>%
+    fontsize(size = 8, part = "footer") %>%
+    align(align = "center", part = "all") %>%
+    align(j = 1, align = "left", part = "body") %>%
+    align(align = "left", part = "footer") %>%
+    autofit() %>%
+    fit_to_width(max_width = 9.5)
+}
+
+ft4_a <- flextable(table4_a) %>%
+
+  set_header_labels(
+    Specification = "Specification",
+    Sample = "N / onsets",
+    GHE = "GHE\nEstimate [95% CI]",
+    OOP = "OOP\nEstimate [95% CI]",
+    Ratio = "GHE/OOP log ratio\nEstimate [95% CI]"
+  ) %>%
+
+  style_table(notes = notes_a)
+
+ft4_b <- flextable(table4_b) %>%
+
+  set_header_labels(
+    Specification = "Specification",
+    Sample = "N / onsets",
+    GHE = "GHE interaction\nEstimate [95% CI]",
+    OOP = "OOP interaction\nEstimate [95% CI]"
+  ) %>%
+
+  style_table(notes = notes_b)
+
+ft4_c <- flextable(table4_c) %>%
+
+  set_header_labels(
+    Outcome = "Outcome",
+    Sample = "N / onsets",
+    Interaction = "Placebo interaction\nEstimate [95% CI]",
+    P_CR2 = "p (CR2)",
+    P_Holm = "Holm-adjusted p"
+  ) %>%
+
+  style_table(notes = notes_c)
+
+page_layout <- officer::prop_section(
+  page_size = officer::page_size(
+    orient = "landscape",
+    width = 8.5,
+    height = 11
+  ),
+  page_margins = officer::page_mar(
+    top = 0.7,
+    bottom = 0.7,
+    left = 0.7,
+    right = 0.7
+  )
+)
+
+save_as_docx(
+  values = list(
+    "Table 4. Panel A. RQ1 sensitivity analyses" = ft4_a,
+    "Panel B. RQ2 sensitivity analyses" = ft4_b,
+    "Panel C. Pre-contraction placebo tests" = ft4_c
+  ),
+  path = "outputs/tables/Table_4.docx",
+  pr_section = page_layout
+)
+
+# Save complete numerical results
+write.csv(
+  stability_results,
+  "outputs/tables/Table_4_estimates.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  stability_joint,
+  "outputs/tables/Table_4_joint_tests.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  placebo_results,
+  "outputs/tables/Table_4_placebo.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  loo_results,
+  "outputs/tables/Figure_S2_estimates.csv",
+  row.names = FALSE
+)
+
+ft4_a
+ft4_b
+ft4_c
+```
+
+## 8. Figure S2. Leave-One-Economy-Out Analysis
+
+```{r stability_figure_s2, fig.width=10, fig.height=8}
+economy_order <- rev(
+  sort(unique(loo_results$Omitted_economy))
+)
+
+plot_data <- loo_results %>%
+
+  mutate(
+
+    Spending = factor(
+      Outcome,
+      levels = c("ghe", "oop"),
+      labels = c("A. GHE", "B. OOP")
+    ),
+
+    Omitted_economy = factor(
+      Omitted_economy,
+      levels = economy_order
+    )
+  )
+
+reference_lines <- plot_data %>%
+  distinct(
+    Spending,
+    Full_estimate
+  )
+
+spending_colors <- c(
+  "A. GHE" = "#0072B2",
+  "B. OOP" = "#D55E00"
+)
+
+figure_s2 <- ggplot(
+  plot_data,
+  aes(
+    x = Estimate,
+    y = Omitted_economy,
+    color = Spending
+  )
+) +
+
+  # Zero-interaction reference
+  geom_vline(
+    xintercept = 0,
+    linetype = "dotted",
+    color = "grey50",
+    linewidth = 0.6
+  ) +
+
+  # Full-sample interaction estimate
+  geom_vline(
+    data = reference_lines,
+    aes(xintercept = Full_estimate),
+    linetype = "dashed",
+    color = "grey30",
+    linewidth = 0.7
+  ) +
+
+  # Pointwise CR2 confidence intervals
+  geom_errorbar(
+    aes(
+      xmin = CI_lower,
+      xmax = CI_upper
+    ),
+    orientation = "y",
+    width = 0.15,
+    linewidth = 0.65
+  ) +
+
+  geom_point(
+    size = 2.6
+  ) +
+
+  facet_wrap(
+    ~ Spending,
+    nrow = 1,
+    scales = "fixed"
+  ) +
+
+  scale_color_manual(
+    values = spending_colors
+  ) +
+
+  labs(
+    x = paste(
+      "Interaction coefficient per 10-percentage-point",
+      "higher public financing (log points)",
+      sep = "\n"
+    ),
+
+    y = "Economy omitted",
+
+    caption = paste(
+      "Each point is the h = 2 interaction estimate after omitting one economy.",
+      "Error bars: pointwise 95% economy-clustered CR2 confidence intervals.",
+      "Dashed lines: full-sample estimates. Dotted lines: zero interaction.",
+      sep = "\n"
+    )
+  ) +
+
+  theme_minimal(base_size = 12) +
+
+  theme(
+    legend.position = "none",
+
+    strip.text = element_text(
+      face = "bold",
+      size = 12
+    ),
+
+    panel.grid.minor = element_blank(),
+
+    panel.grid.major.y = element_blank(),
+
+    panel.spacing = grid::unit(1.2, "lines"),
+
+    axis.text.y = element_text(
+      size = 10
+    ),
+
+    axis.title = element_text(
+      size = 11
+    ),
+
+    plot.caption = element_text(
+      hjust = 0,
+      size = 9
+    ),
+
+    plot.background = element_rect(
+      fill = "white",
+      color = NA
+    )
+  )
+
+print(figure_s2)
+
+ggsave(
+  "outputs/figures/Figure_S2.pdf",
+  plot = figure_s2,
+  width = 10,
+  height = 8,
+  units = "in",
+  device = "pdf",
+  bg = "white"
+)
+
+ggsave(
+  "outputs/figures/Figure_S2.png",
+  plot = figure_s2,
+  width = 10,
+  height = 8,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+```

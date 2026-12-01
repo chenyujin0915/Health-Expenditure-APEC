@@ -1,0 +1,1141 @@
+---
+title: "RQ2"
+output: html_document
+---
+
+# RQ2. Heterogeneity in Health Expenditure Responses by Public Financing
+
+## 1. Packages and Analysis Settings
+
+```{r rq2_setup, message=FALSE}
+packages <- c(
+  "dplyr",
+  "tidyr",
+  "ggplot2",
+  "clubSandwich",
+  "flextable",
+  "officer"
+)
+
+missing_packages <- setdiff(
+  packages,
+  rownames(installed.packages())
+)
+
+if (length(missing_packages) > 0) {
+  install.packages(
+    missing_packages,
+    repos = "https://cloud.r-project.org"
+  )
+}
+
+invisible(
+  lapply(packages, library, character.only = TRUE)
+)
+
+dir.create(
+  "outputs/tables",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+dir.create(
+  "outputs/figures",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+alpha <- 0.05
+horizons <- 0:2
+outcomes <- c("ghe", "oop")
+
+public_center <- 60
+
+term_onset <- "contraction_onset"
+term_public <- "public_c10"
+term_interaction <- "contraction_onset:public_c10"
+
+key_terms <- c(
+  term_onset,
+  term_public,
+  term_interaction
+)
+
+controls <- c(
+  "gdp_growth_l1",
+  "aging_l1",
+  "unemployment_l1",
+  "urbanization_l1"
+)
+
+rhs <- c(
+  key_terms,
+  controls,
+  "factor(id)",
+  "factor(year)"
+)
+```
+
+## 2. Analytical Sample and Public Financing Levels
+
+### 2.1 Load the Common Analytical Sample
+
+```{r rq2_sample}
+analysis_data <- readRDS("analysis_data.rds")
+
+outcome_vars <- unlist(
+  lapply(
+    outcomes,
+    function(o) paste0("y_", o, "_h", horizons)
+  ),
+  use.names = FALSE
+)
+
+required_vars <- c(
+  "id",
+  "year",
+  "rq2_h2",
+  "contraction_onset",
+  "public_share_l2",
+  controls,
+  outcome_vars
+)
+
+missing_vars <- setdiff(
+  required_vars,
+  names(analysis_data)
+)
+
+if (length(missing_vars) > 0) {
+  stop(
+    "Missing variables: ",
+    paste(missing_vars, collapse = ", ")
+  )
+}
+
+data_rq2 <- analysis_data %>%
+  filter(rq2_h2 == TRUE) %>%
+  arrange(id, year) %>%
+  as.data.frame()
+
+if (is.logical(data_rq2$contraction_onset)) {
+  data_rq2$contraction_onset <-
+    as.integer(data_rq2$contraction_onset)
+}
+
+# Public financing: centered at 60%, scaled per 10 pp
+public_c10_check <- (
+  data_rq2$public_share_l2 - public_center
+) / 10
+
+# Check consistency with the previously constructed variable
+if ("public_c10" %in% names(data_rq2)) {
+  stopifnot(
+    all(
+      abs(
+        data_rq2$public_c10 - public_c10_check
+      ) < 1e-8
+    )
+  )
+}
+
+data_rq2$public_c10 <- public_c10_check
+
+# Data integrity checks
+numeric_vars <- c(
+  "contraction_onset",
+  "public_share_l2",
+  "public_c10",
+  controls,
+  outcome_vars
+)
+
+stopifnot(
+  anyDuplicated(data_rq2[c("id", "year")]) == 0L,
+  all(complete.cases(data_rq2[required_vars])),
+  all(data_rq2$contraction_onset %in% c(0, 1)),
+  all(data_rq2$public_share_l2 >= 0),
+  all(data_rq2$public_share_l2 <= 100),
+  all(
+    vapply(
+      data_rq2[numeric_vars],
+      function(x) is.numeric(x) && all(is.finite(x)),
+      logical(1)
+    )
+  )
+)
+
+N <- nrow(data_rq2)
+G <- n_distinct(data_rq2$id)
+n_events <- sum(data_rq2$contraction_onset)
+
+# Confirm consistency with the diagnostic analysis
+if (N != 308 || G != 19 || n_events != 42) {
+  stop("RQ2 sample differs from the diagnostic sample.")
+}
+
+sample_overview <- tibble(
+  Observations = N,
+  Economies = G,
+  Contraction_onsets = n_events,
+  Non_contraction = N - n_events,
+  First_year = min(data_rq2$year),
+  Last_year = max(data_rq2$year)
+)
+
+print(sample_overview)
+```
+
+### 2.2 Define Representative Public Financing Levels
+
+```{r rq2_public_levels}
+public_levels <- setNames(
+  quantile(
+    data_rq2$public_share_l2,
+    probs = c(0.25, 0.50, 0.75),
+    type = 7,
+    names = FALSE
+  ),
+  c("P25", "P50", "P75")
+)
+
+# Pooled common-support range
+onset_share <- data_rq2$public_share_l2[
+  data_rq2$contraction_onset == 1
+]
+
+control_share <- data_rq2$public_share_l2[
+  data_rq2$contraction_onset == 0
+]
+
+overlap_lower <- max(
+  min(onset_share),
+  min(control_share)
+)
+
+overlap_upper <- min(
+  max(onset_share),
+  max(control_share)
+)
+
+stopifnot(
+  all(public_levels >= overlap_lower),
+  all(public_levels <= overlap_upper)
+)
+
+# Local descriptive support within +/- 5 percentage points
+public_level_summary <- tibble(
+  Level = names(public_levels),
+  Public_share = as.numeric(public_levels),
+  Public_c10 = (
+    as.numeric(public_levels) - public_center
+  ) / 10,
+  Nearby_onsets = vapply(
+    public_levels,
+    function(p) sum(abs(onset_share - p) <= 5),
+    numeric(1)
+  ),
+  Nearby_controls = vapply(
+    public_levels,
+    function(p) sum(abs(control_share - p) <= 5),
+    numeric(1)
+  )
+)
+
+print(public_level_summary)
+
+cat(
+  "Pooled overlap range:",
+  round(overlap_lower, 2),
+  "to",
+  round(overlap_upper, 2),
+  "%\n"
+)
+```
+
+## 3. Wild Cluster Bootstrap
+
+```{r rq2_bootstrap_function}
+# Common regression design matrix
+X <- model.matrix(
+  reformulate(rhs),
+  data = data_rq2
+)
+
+K <- ncol(X)
+
+qr_full <- qr(X, LAPACK = FALSE)
+
+stopifnot(
+  qr_full$rank == K,
+  all(key_terms %in% colnames(X))
+)
+
+# OLS coefficient mapping matrix
+OLS_map <- qr.coef(
+  qr_full,
+  diag(N)
+)
+
+cluster_index <- as.integer(
+  factor(data_rq2$id)
+)
+
+B <- 9999L
+set.seed(20261130)
+
+# Rademacher weights at the economy level
+W_cluster <- matrix(
+  sample(
+    c(-1, 1),
+    size = G * B,
+    replace = TRUE
+  ),
+  nrow = G,
+  ncol = B
+)
+
+cr1s_factor <- (G / (G - 1)) * ((N - 1) / (N - K))
+
+# Cluster-robust standard errors for a selected coefficient
+cr1s_se <- function(residual_matrix, a) {
+
+  weighted_residuals <- sweep(
+    as.matrix(residual_matrix),
+    MARGIN = 1,
+    STATS = a,
+    FUN = "*"
+  )
+
+  cluster_scores <- rowsum(
+    weighted_residuals,
+    group = cluster_index,
+    reorder = FALSE
+  )
+
+  sqrt(
+    cr1s_factor * colSums(cluster_scores^2)
+  )
+}
+
+# Restricted wild cluster bootstrap-t test
+wild_cluster_p <- function(y, term) {
+
+  y <- as.numeric(y)
+
+  target_col <- match(
+    term,
+    colnames(X)
+  )
+
+  stopifnot(!is.na(target_col))
+
+  # Restricted model under H0: selected coefficient = 0
+  qr_null <- qr(
+    X[, -target_col, drop = FALSE],
+    LAPACK = FALSE
+  )
+
+  stopifnot(qr_null$rank == K - 1)
+
+  a <- as.numeric(
+    OLS_map[target_col, ]
+  )
+
+  e_full <- qr.resid(qr_full, y)
+  e_null <- qr.resid(qr_null, y)
+
+  t_observed <- sum(a * y) / cr1s_se(e_full, a)
+
+  t_bootstrap <- numeric(B)
+
+  batch_size <- 500L
+
+  for (start in seq.int(1L, B, by = batch_size)) {
+
+    index <- seq.int(
+      start,
+      min(start + batch_size - 1L, B)
+    )
+
+    u_star <- sweep(
+      W_cluster[cluster_index, index, drop = FALSE],
+      MARGIN = 1,
+      STATS = e_null,
+      FUN = "*"
+    )
+
+    e_star <- qr.resid(
+      qr_full,
+      u_star
+    )
+
+    beta_star <- drop(
+      crossprod(a, u_star)
+    )
+
+    se_star <- cr1s_se(
+      e_star,
+      a
+    )
+
+    t_bootstrap[index] <- beta_star / se_star
+  }
+
+  stopifnot(
+    all(is.finite(c(t_observed, t_bootstrap)))
+  )
+
+  p_bootstrap <- (
+    1 + sum(
+      abs(t_bootstrap) >= abs(t_observed) - 1e-12
+    )
+  ) / (B + 1)
+
+  return(p_bootstrap)
+}
+```
+
+## 4. Interaction Models and Conditional Responses
+
+### 4.1 Estimate Panel Local Projection Models
+
+```{r rq2_models}
+rq2_models <- list()
+rq2_vcov <- list()
+rq2_rows <- list()
+
+for (o in outcomes) {
+
+  for (h in horizons) {
+
+    outcome_var <- paste0("y_", o, "_h", h)
+    model_name <- paste0(o, "_h", h)
+
+    # Two-way fixed effects interaction model
+    model <- lm(
+      reformulate(rhs, response = outcome_var),
+      data = data_rq2,
+      na.action = na.fail
+    )
+
+    stopifnot(
+      nobs(model) == N,
+      !anyNA(coef(model))
+    )
+
+    # Economy-clustered CR2 covariance matrix
+    V_CR2 <- vcovCR(
+      model,
+      cluster = data_rq2$id,
+      type = "CR2"
+    )
+
+    rq2_models[[model_name]] <- model
+    rq2_vcov[[model_name]] <- V_CR2
+
+    # Extract the three principal model coefficients
+    for (term in key_terms) {
+
+      ct <- as.data.frame(
+        coef_test(
+          model,
+          vcov = V_CR2,
+          test = "Satterthwaite",
+          coefs = term,
+          null_constants = 0
+        )
+      )
+
+      beta <- unname(coef(model)[term])
+      se <- sqrt(V_CR2[term, term])
+      df_satt <- ct$df_Satt[1]
+
+      critical <- qt(
+        1 - alpha / 2,
+        df = df_satt
+      )
+
+      # Simultaneous intervals across three horizons
+      # Within each outcome and coefficient
+      critical_sim <- qt(
+        1 - alpha / (2 * length(horizons)),
+        df = df_satt
+      )
+
+      p_cr2 <- 2 * pt(
+        -abs(beta / se),
+        df = df_satt
+      )
+
+      p_wcb <- wild_cluster_p(
+        data_rq2[[outcome_var]],
+        term
+      )
+
+      rq2_rows[[paste(model_name, term, sep = "_")]] <-
+        tibble(
+          Outcome = o,
+          Horizon = h,
+          Term = term,
+          Observations = N,
+          Economies = G,
+          Contraction_onsets = n_events,
+          Estimate = beta,
+          SE_CR2 = se,
+          DF_Satterthwaite = df_satt,
+          CI_lower = beta - critical * se,
+          CI_upper = beta + critical * se,
+          P_CR2 = p_cr2,
+          P_WCB = p_wcb,
+          Sim_lower = beta - critical_sim * se,
+          Sim_upper = beta + critical_sim * se
+        )
+    }
+  }
+}
+
+rq2_estimates <- bind_rows(rq2_rows)
+
+# Display the primary interaction results
+interaction_results <- rq2_estimates %>%
+  filter(Term == term_interaction)
+
+print(
+  interaction_results,
+  n = Inf,
+  width = Inf
+)
+```
+
+### 4.2 Estimate Conditional Responses at P25, P50 and P75
+
+```{r rq2_conditional_responses}
+conditional_rows <- list()
+
+# Nine conditional responses per outcome:
+# three financing levels multiplied by three horizons
+n_family <- length(horizons) * length(public_levels)
+
+for (o in outcomes) {
+
+  for (h in horizons) {
+
+    model_name <- paste0(o, "_h", h)
+
+    model <- rq2_models[[model_name]]
+    V_CR2 <- rq2_vcov[[model_name]]
+
+    # Linear contrast:
+    # beta_onset + beta_interaction * (public_share - 60) / 10
+    L <- matrix(
+      0,
+      nrow = length(public_levels),
+      ncol = length(coef(model)),
+      dimnames = list(
+        names(public_levels),
+        names(coef(model))
+      )
+    )
+
+    L[, term_onset] <- 1
+
+    L[, term_interaction] <- (
+      public_levels - public_center
+    ) / 10
+
+    # Contrast-specific CR2 inference
+    lc <- as.data.frame(
+      linear_contrast(
+        model,
+        vcov = V_CR2,
+        contrasts = L,
+        test = "Satterthwaite",
+        level = 1 - alpha,
+        p_values = TRUE
+      )
+    )
+
+    # Preserve the predefined order of financing levels
+    contrast_index <- match(
+      names(public_levels),
+      lc$Coef
+    )
+
+    stopifnot(!anyNA(contrast_index))
+
+    lc <- lc[contrast_index, , drop = FALSE]
+
+    # Verify the estimated linear combinations
+    expected_estimate <- drop(
+      L %*% coef(model)
+    )
+
+    expected_se <- sqrt(
+      diag(L %*% V_CR2 %*% t(L))
+    )
+
+    stopifnot(
+      max(abs(lc$Est - expected_estimate)) < 1e-7,
+      max(abs(lc$SE - expected_se)) < 1e-7
+    )
+
+    # Bonferroni simultaneous confidence intervals
+    # Across nine conditional responses within each outcome
+    critical_sim <- qt(
+      1 - alpha / (2 * n_family),
+      df = lc$df
+    )
+
+    conditional_rows[[model_name]] <- tibble(
+      Outcome = o,
+      Horizon = h,
+      Financing_level = names(public_levels),
+      Public_share = as.numeric(public_levels),
+      Estimate = lc$Est,
+      SE_CR2 = lc$SE,
+      DF_Satterthwaite = lc$df,
+      CI_lower = lc$CI_L,
+      CI_upper = lc$CI_U,
+      P_CR2 = lc$p_val,
+      Sim_lower = lc$Est - critical_sim * lc$SE,
+      Sim_upper = lc$Est + critical_sim * lc$SE
+    )
+  }
+}
+
+rq2_conditional <- bind_rows(conditional_rows)
+
+print(
+  rq2_conditional,
+  n = Inf,
+  width = Inf
+)
+```
+
+## 5. Joint Tests of Interaction Effects
+
+```{r rq2_joint_tests}
+# Block-diagonal design matrix for stacked regressions
+X_names <- make.names(
+  colnames(X),
+  unique = TRUE
+)
+
+X_stack <- kronecker(
+  diag(length(horizons)),
+  X
+)
+
+colnames(X_stack) <- unlist(
+  lapply(
+    horizons,
+    function(h) paste0("h", h, "__", X_names)
+  ),
+  use.names = FALSE
+)
+
+stack_cluster <- rep(
+  data_rq2$id,
+  times = length(horizons)
+)
+
+interaction_col <- match(
+  term_interaction,
+  colnames(X)
+)
+
+joint_rows <- list()
+
+for (o in outcomes) {
+
+  Y_matrix <- as.matrix(
+    data_rq2[paste0("y_", o, "_h", horizons)]
+  )
+
+  stacked_data <- data.frame(
+    Y = as.vector(Y_matrix),
+    X_stack,
+    check.names = FALSE
+  )
+
+  stacked_model <- lm(
+    Y ~ 0 + .,
+    data = stacked_data,
+    na.action = na.fail
+  )
+
+  V_stack <- vcovCR(
+    stacked_model,
+    cluster = stack_cluster,
+    type = "CR2"
+  )
+
+  coefficient_names <- paste0(
+    "h",
+    horizons,
+    "__",
+    X_names[interaction_col]
+  )
+
+  index <- match(
+    coefficient_names,
+    names(coef(stacked_model))
+  )
+
+  stopifnot(
+    !anyNA(index),
+    stacked_model$rank == ncol(X_stack)
+  )
+
+  # Confirm equivalence with separate-horizon models
+  separate_results <- interaction_results %>%
+    filter(Outcome == o) %>%
+    arrange(Horizon)
+
+  stopifnot(
+    max(
+      abs(
+        unname(coef(stacked_model)[index]) -
+          separate_results$Estimate
+      )
+    ) < 1e-6,
+    max(
+      abs(
+        sqrt(diag(V_stack)[index]) -
+          separate_results$SE_CR2
+      )
+    ) < 1e-5
+  )
+
+  # H0: theta_0 = theta_1 = theta_2 = 0
+  C_zero <- matrix(
+    0,
+    nrow = length(horizons),
+    ncol = length(coef(stacked_model))
+  )
+
+  C_zero[cbind(seq_along(horizons), index)] <- 1
+
+  # H0: theta_0 = theta_1 = theta_2
+  C_equal <- rbind(
+    C_zero[2, ] - C_zero[1, ],
+    C_zero[3, ] - C_zero[1, ]
+  )
+
+  constraints <- list(
+    "All interactions = 0" = C_zero,
+    "Equal across horizons" = C_equal
+  )
+
+  for (test_name in names(constraints)) {
+
+    C_test <- constraints[[test_name]]
+
+    wt <- as.data.frame(
+      Wald_test(
+        stacked_model,
+        constraints = C_test,
+        vcov = V_stack,
+        null_constant = rep(0, nrow(C_test)),
+        test = "HTZ"
+      )
+    )
+
+    joint_rows[[paste(o, test_name, sep = "_")]] <-
+      tibble(
+        Outcome = o,
+        Hypothesis = test_name,
+        F_statistic = wt$Fstat[1],
+        DF1 = wt$df_num[1],
+        DF2 = wt$df_denom[1],
+        P_HTZ = wt$p_val[1]
+      )
+  }
+}
+
+rq2_joint <- bind_rows(joint_rows)
+
+print(
+  rq2_joint,
+  n = Inf,
+  width = Inf
+)
+```
+
+## 6. Table 3. Public Financing and Heterogeneous Responses
+
+### 6.1 Prepare Publication Tables
+
+```{r rq2_table3_prepare}
+outcome_labels <- c(
+  ghe = "GHE",
+  oop = "OOP"
+)
+
+format_p <- function(p) {
+  ifelse(
+    p < 0.001,
+    "<0.001",
+    sprintf("%.3f", p)
+  )
+}
+
+# Format coefficient estimates and confidence intervals
+coefficient_table <- rq2_estimates %>%
+  transmute(
+    Outcome = Outcome,
+    Horizon = Horizon,
+    Term = Term,
+    Estimate_CI = sprintf(
+      "%.2f\n[%.2f, %.2f]",
+      Estimate,
+      CI_lower,
+      CI_upper
+    )
+  ) %>%
+  pivot_wider(
+    names_from = Term,
+    values_from = Estimate_CI
+  )
+
+interaction_p <- interaction_results %>%
+  select(
+    Outcome,
+    Horizon,
+    P_CR2,
+    P_WCB
+  )
+
+# Panel A: Interaction model estimates
+table3_a <- coefficient_table %>%
+  left_join(
+    interaction_p,
+    by = c("Outcome", "Horizon")
+  ) %>%
+  transmute(
+    Outcome = unname(outcome_labels[Outcome]),
+    Horizon = Horizon,
+    Onset_at_60 = .data[[term_onset]],
+    Public_share = .data[[term_public]],
+    Interaction = .data[[term_interaction]],
+    P_CR2 = format_p(P_CR2),
+    P_WCB = format_p(P_WCB)
+  )
+
+# Panel B: Joint tests of interaction coefficients
+table3_b <- rq2_joint %>%
+  transmute(
+    Outcome = unname(outcome_labels[Outcome]),
+    Hypothesis = Hypothesis,
+    F_statistic = sprintf("%.2f", F_statistic),
+    DF = sprintf(
+      "%d, %.2f",
+      as.integer(DF1),
+      DF2
+    ),
+    P_HTZ = format_p(P_HTZ)
+  )
+
+print(table3_a)
+print(table3_b)
+```
+
+### 6.2 Format and Export Table 3
+
+```{r rq2_table3_export}
+notes_a <- c(
+  sprintf(
+    paste(
+      "Common sample: %d economy-year observations",
+      "from %d economies, including %d contraction onsets."
+    ),
+    N, G, n_events
+  ),
+  paste(
+    "Entries are coefficients and pointwise 95% CR2",
+    "confidence intervals in brackets."
+  ),
+  paste(
+    "Onset at 60%: contraction-associated response",
+    "at a public financing share of 60%."
+  ),
+  paste(
+    "Public share: association per 10-percentage-point",
+    "increase in public financing among non-contraction",
+    "observations."
+  ),
+  paste(
+    "Interaction: change in the contraction-associated",
+    "response per 10-percentage-point increase",
+    "in public financing."
+  ),
+  paste(
+    "All models include economy and year fixed effects",
+    "and the same lagged covariates as RQ1."
+  ),
+  paste(
+    "Reported p-values refer to the interaction coefficient.",
+    "WCB uses 9,999 restricted Rademacher bootstrap draws",
+    "with CR1S studentization."
+  )
+)
+
+notes_b <- c(
+  paste(
+    "Joint Wald tests account for cross-horizon",
+    "covariance and use CR2 covariance matrices",
+    "with the HTZ small-sample correction."
+  ),
+  paste(
+    "Reported p-values are unadjusted across outcomes."
+  )
+)
+
+style_table <- function(ft, notes) {
+
+  ft %>%
+    add_footer_lines(values = notes) %>%
+    theme_booktabs() %>%
+    fontsize(size = 10, part = "all") %>%
+    fontsize(size = 8, part = "footer") %>%
+    align(align = "center", part = "all") %>%
+    align(j = "Outcome", align = "left", part = "body") %>%
+    align(align = "left", part = "footer") %>%
+    autofit() %>%
+    fit_to_width(max_width = 9.5)
+}
+
+ft3_a <- flextable(table3_a) %>%
+  set_header_labels(
+    Outcome = "Outcome",
+    Horizon = "h",
+    Onset_at_60 = "Onset at 60%\nEstimate [95% CI]",
+    Public_share = "Public share\nEstimate [95% CI]",
+    Interaction = "Interaction\nEstimate [95% CI]",
+    P_CR2 = "p (CR2)",
+    P_WCB = "p (WCB)"
+  ) %>%
+  style_table(notes = notes_a)
+
+ft3_b <- flextable(table3_b) %>%
+  set_header_labels(
+    Outcome = "Outcome",
+    Hypothesis = "Null hypothesis",
+    F_statistic = "F statistic",
+    DF = "Degrees of freedom",
+    P_HTZ = "p-value"
+  ) %>%
+  style_table(notes = notes_b)
+
+page_layout <- officer::prop_section(
+  page_size = officer::page_size(
+    orient = "landscape",
+    width = 8.5,
+    height = 11
+  ),
+  page_margins = officer::page_mar(
+    top = 0.7,
+    bottom = 0.7,
+    left = 0.7,
+    right = 0.7
+  )
+)
+
+save_as_docx(
+  values = list(
+    "Table 3. Panel A. Interaction model estimates" = ft3_a,
+    "Panel B. Joint tests of interaction coefficients" = ft3_b
+  ),
+  path = "outputs/tables/Table_3.docx",
+  pr_section = page_layout
+)
+
+# Export unrounded model estimates
+write.csv(
+  rq2_estimates,
+  "outputs/tables/Table_3_estimates.csv",
+  row.names = FALSE
+)
+
+# Export joint tests
+write.csv(
+  rq2_joint,
+  "outputs/tables/Table_3_joint_tests.csv",
+  row.names = FALSE
+)
+
+# Export conditional estimates underlying Figure 3
+write.csv(
+  rq2_conditional,
+  "outputs/tables/Table_3_conditional_responses.csv",
+  row.names = FALSE
+)
+
+ft3_a
+ft3_b
+```
+
+## 7. Figure 3. Conditional Dynamic Responses by Public Financing
+
+```{r rq2_figure3, fig.width=10.5, fig.height=6.5}
+financing_labels <- sprintf(
+  "%s (%.1f%%)",
+  names(public_levels),
+  as.numeric(public_levels)
+)
+
+plot_data <- rq2_conditional %>%
+  mutate(
+    Spending = factor(
+      Outcome,
+      levels = c("ghe", "oop"),
+      labels = c("GHE", "OOP")
+    ),
+    Financing = factor(
+      Financing_level,
+      levels = names(public_levels),
+      labels = financing_labels
+    )
+  )
+
+spending_colors <- c(
+  "GHE" = "#0072B2",
+  "OOP" = "#D55E00"
+)
+
+figure3 <- ggplot(
+  plot_data,
+  aes(
+    x = Horizon,
+    y = Estimate,
+    group = 1
+  )
+) +
+
+  # Zero-response reference line
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "grey50",
+    linewidth = 0.5
+  ) +
+
+  # Simultaneous confidence intervals
+  geom_ribbon(
+    aes(
+      ymin = Sim_lower,
+      ymax = Sim_upper,
+      fill = Spending
+    ),
+    alpha = 0.16,
+    color = NA
+  ) +
+
+  # Conditional response trajectories
+  geom_line(
+    aes(color = Spending),
+    linewidth = 0.9
+  ) +
+
+  # Pointwise confidence intervals
+  geom_errorbar(
+    aes(
+      ymin = CI_lower,
+      ymax = CI_upper,
+      color = Spending
+    ),
+    width = 0.10,
+    linewidth = 0.65
+  ) +
+
+  geom_point(
+    aes(color = Spending),
+    size = 2.8
+  ) +
+
+  # Rows: expenditure outcomes
+  # Columns: representative public financing levels
+  facet_grid(
+    Spending ~ Financing,
+    scales = "fixed"
+  ) +
+
+  scale_color_manual(
+    values = spending_colors
+  ) +
+
+  scale_fill_manual(
+    values = spending_colors
+  ) +
+
+  scale_x_continuous(
+    breaks = 0:2,
+    limits = c(-0.15, 2.15)
+  ) +
+
+  labs(
+    x = "Horizon since contraction onset (years)",
+    y = paste(
+      "Adjusted difference in cumulative",
+      "log change (log points)",
+      sep = "\n"
+    ),
+    caption = paste(
+      paste(
+        "Columns represent the 25th, 50th and 75th",
+        "percentiles of pre-contraction public financing."
+      ),
+      "Error bars: pointwise 95% CR2 confidence intervals.",
+      paste(
+        "Shaded regions: Bonferroni simultaneous 95%",
+        "confidence intervals for nine conditional",
+        "responses within each outcome."
+      ),
+      sep = "\n"
+    )
+  ) +
+
+  theme_minimal(base_size = 12) +
+
+  theme(
+    legend.position = "none",
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank(),
+    panel.spacing = grid::unit(1, "lines"),
+    axis.title = element_text(size = 11),
+    plot.caption = element_text(
+      hjust = 0,
+      size = 9
+    ),
+    plot.background = element_rect(
+      fill = "white",
+      color = NA
+    )
+  )
+
+print(figure3)
+
+ggsave(
+  "outputs/figures/Figure_3.pdf",
+  plot = figure3,
+  width = 10.5,
+  height = 6.5,
+  units = "in",
+  device = "pdf",
+  bg = "white"
+)
+
+ggsave(
+  "outputs/figures/Figure_3.png",
+  plot = figure3,
+  width = 10.5,
+  height = 6.5,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+```
