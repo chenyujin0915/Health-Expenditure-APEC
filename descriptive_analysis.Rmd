@@ -415,7 +415,7 @@ p2 <- ggplot(
   labs(
     title = "B. Real health expenditure trends",
     x = "Year",
-    y = "Expenditure index (2000 = 100)"
+    y = "Expenditure index (year 2000 = 100)"
   ) +
   common_theme
 
